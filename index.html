@@ -1134,6 +1134,542 @@ if ("serviceWorker" in navigator && location.protocol === "https:") {
   window.addEventListener("load", () => { navigator.serviceWorker.register("sw.js").catch(() => {}); });
 }
 
+/* ============ Garden (grows in real time) ============ */
+const SPEED = /fast/.test(location.hash) ? 3600 : 1; // add #fast to the address to preview growth (1 second = 1 hour)
+const HOUR = 3600000, PAGE_START = Date.now();
+function gNow() { return PAGE_START + (Date.now() - PAGE_START) * SPEED; }
+const PLANTS = {
+  maple:  { name: "Japanese maple", unlock: 0, about: "Fiery red leaves that glow at dusk." },
+  pine:   { name: "Black pine", unlock: 0, about: "Shaped into soft clouds with patient trimming." },
+  azalea: { name: "Azalea", unlock: 0, about: "A rounded shrub covered in pink flowers." },
+  iris:   { name: "Iris", unlock: 4, about: "Tall leaves and deep violet flowers." },
+  bamboo: { name: "Bamboo", unlock: 8, about: "Tall green culms that sway in the breeze." },
+  sakura: { name: "Cherry blossom", unlock: 14, about: "Pale pink blossoms that drift on the wind." },
+  wattle:      { native: true, name: "Golden wattle", unlock: 0, about: "Soft golden puffballs, Australia's floral emblem." },
+  lillypilly:  { native: true, name: "Lilly pilly", unlock: 0, about: "Clipped into glossy balls. New growth blushes pink." },
+  bottlebrush: { native: true, name: "Bottlebrush", unlock: 2, about: "Red brush flowers loved by honeyeaters." },
+  kangaroopaw: { native: true, name: "Kangaroo paw", unlock: 6, about: "Velvety red paws on tall stems." },
+  treefern:    { native: true, name: "Tree fern", unlock: 10, about: "Lacy fronds for a cool, mossy corner." },
+  grasstree:   { native: true, name: "Grass tree", unlock: 12, about: "A slow, sculptural feature with a tall flower spike." },
+  waratah:     { native: true, name: "Waratah", unlock: 18, about: "Bold crimson blooms, the emblem of New South Wales." }
+};
+const MAX_SEEDS = 9, MAX_TRIMS = 5, GROW_HOURS = 120, WILD_START = 24, WILD_HOURS = 72;
+if (!state.garden) state.garden = { plants: [], seeds: 1, trims: 1, lastVisit: "", nextId: 1 };
+const G = state.garden;
+function todayKey() { const d = new Date(); return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); }
+let visitReward = false, lastMomentDay = G.lastMomentDay || "";
+(function dailyVisit() {
+  const k = todayKey();
+  if (G.lastVisit !== k) { const had = G.lastVisit; G.lastVisit = k; if (had) { G.trims = Math.min(MAX_TRIMS, G.trims + 1); visitReward = true; } save(); }
+})();
+function rewardMoment() {
+  const out = [];
+  if (G.seeds < MAX_SEEDS) { G.seeds++; out.push("a seed"); }
+  const k = todayKey();
+  if (G.lastMomentDay !== k) { G.lastMomentDay = k; if (G.trims < MAX_TRIMS) { G.trims++; out.push("a trim"); } }
+  save();
+  return out.length ? `You earned ${out.join(" and ")} for your garden.` : "Your garden is well stocked. Visit it to plant and trim.";
+}
+function plantInfo(p) {
+  const now = gNow(), age = Math.max(0, (now - p.planted) / HOUR);
+  const g = Math.max(0.06, Math.min(1, Math.pow(age / GROW_HOURS, 0.75)));
+  const since = (now - Math.max(p.lastTrim || p.planted, p.planted)) / HOUR;
+  const wild = Math.max(0, Math.min(1, (since - WILD_START) / WILD_HOURS)) * Math.min(1, g * 1.6);
+  const stage = age < 6 ? "Seedling" : age < 24 ? "Sprouting" : age < 72 ? "Growing" : age < GROW_HOURS ? "Nearly grown" : "Mature";
+  return { age, g, wild, stage };
+}
+function ago(hours) {
+  if (hours < 1) return "just now";
+  if (hours < 24) { const h = Math.floor(hours); return `${h} ${h === 1 ? "hour" : "hours"} ago`; }
+  const d = Math.floor(hours / 24); return `${d} ${d === 1 ? "day" : "days"} ago`;
+}
+function mulberry(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+/* slots: three rows for depth */
+function gardenSlots() {
+  const rows = [[0.60, 0.55, [0.12, 0.31, 0.5, 0.69, 0.88]], [0.73, 0.75, [0.13, 0.37, 0.63, 0.87]], [0.88, 1.0, [0.17, 0.4, 0.83]]];
+  const out = []; let id = 0;
+  rows.forEach(([yf, sc, xs]) => xs.forEach(xf => out.push({ id: id++, x: W * xf, y: H * yf, s: sc, unit: Math.min(W * 0.36, H * 0.30) * sc })));
+  return out;
+}
+const gardenFx = { petals: [], snips: [], sparkles: [] };
+function skyForHour(h) {
+  // returns [top, mid, bottom] by real local time
+  const keys = [[0, ["#0f1230", "#1e2048", "#3a3660"]], [5, ["#2a2d5a", "#7a6a96", "#f0b08c"]], [7, ["#6f9cc8", "#a9c8e0", "#f3dcc0"]],
+    [11, ["#5d93c9", "#9cc4e4", "#e6eef0"]], [16, ["#6e8fc0", "#b0b8d4", "#f2d6b8"]], [18.5, ["#3a3561", "#8a6a8e", "#f2b78e"]], [20.5, ["#151838", "#2a2a55", "#4e4570"]], [24, ["#0f1230", "#1e2048", "#3a3660"]]];
+  for (let i = 0; i < keys.length - 1; i++) if (h >= keys[i][0] && h < keys[i + 1][0]) {
+    const t = (h - keys[i][0]) / (keys[i + 1][0] - keys[i][0]);
+    return keys[i][1].map((c, j) => lerpC(c, keys[i + 1][1][j], t));
+  }
+  return keys[0][1];
+}
+function drawGarden(dt, T) {
+  const d = new Date(), hr = d.getHours() + d.getMinutes() / 60;
+  const [s0, s1, s2] = skyForHour(hr), night = (hr < 5.5 || hr > 20) ? 1 : (hr < 7 ? (7 - hr) / 1.5 : hr > 18.5 ? (hr - 18.5) / 1.5 : 0);
+  const hz = H * 0.5;
+  const sg = cx.createLinearGradient(0, 0, 0, hz); sg.addColorStop(0, s0); sg.addColorStop(0.6, s1); sg.addColorStop(1, s2);
+  cx.fillStyle = sg; cx.fillRect(0, 0, W, hz);
+  if (night > 0.2) for (const s of scene.stars) { if (s.y > hz * 0.8) continue; cx.fillStyle = `rgba(255,248,230,${(night * 0.8 * (0.6 + 0.4 * Math.sin(T + s.p))).toFixed(3)})`; cx.beginPath(); cx.arc(s.x, s.y * 0.9, s.r, 0, 7); cx.fill(); }
+  // sun or moon
+  const dayT = Math.max(0, Math.min(1, (hr - 6) / 13));
+  const bx = W * (0.1 + 0.8 * dayT), by = hz * (0.75 - 0.6 * Math.sin(Math.PI * dayT));
+  cx.fillStyle = night > 0.5 ? "rgba(255,246,226,.95)" : "rgba(255,240,200,.9)";
+  if (night > 0.5) { cx.beginPath(); cx.arc(W * 0.78, hz * 0.3, Math.min(W, H) * 0.035, 0, 7); cx.fill(); }
+  else { const r = Math.min(W, H) * 0.05, gg = cx.createRadialGradient(bx, by, r * 0.5, bx, by, r * 4); gg.addColorStop(0, "rgba(255,236,190,.5)"); gg.addColorStop(1, "rgba(255,236,190,0)"); cx.fillStyle = gg; cx.fillRect(bx - r * 4, by - r * 4, r * 8, r * 8); cx.fillStyle = "rgba(255,244,214,.95)"; cx.beginPath(); cx.arc(bx, by, r, 0, 7); cx.fill(); }
+  const dim = (c) => lerpC(c, "#1a1830", night * 0.65);
+  // distant trees behind the wall
+  cx.fillStyle = dim("#4d6b55");
+  for (let i = 0; i < 14; i++) { const x = (i / 13) * W, r = W * 0.07 + (i * 37 % 23); cx.beginPath(); cx.arc(x, H * 0.43 - (i * 53 % 17), r, 0, 7); cx.fill(); }
+  // clay wall with tiled cap
+  cx.fillStyle = dim("#d9c9a8"); cx.fillRect(0, H * 0.42, W, H * 0.09);
+  cx.fillStyle = dim("#4a4458"); cx.fillRect(0, H * 0.405, W, H * 0.022);
+  cx.strokeStyle = dim("#3a3448"); cx.lineWidth = 1;
+  for (let x = 0; x < W; x += 14) { cx.beginPath(); cx.moveTo(x, H * 0.405); cx.lineTo(x, H * 0.427); cx.stroke(); }
+  // gravel ground
+  const gg = cx.createLinearGradient(0, H * 0.51, 0, H); gg.addColorStop(0, dim("#cfc2a6")); gg.addColorStop(1, dim("#e4d9c2"));
+  cx.fillStyle = gg; cx.fillRect(0, H * 0.51, W, H * 0.49);
+  cx.strokeStyle = dim("#b9ab8d"); cx.lineWidth = 1.1;
+  for (let y = H * 0.53; y < H; y += Math.max(6, (y - H * 0.5) * 0.06)) { cx.beginPath(); for (let x = 0; x <= W; x += 20) cx.lineTo(x, y + Math.sin(x / 60 + y / 30) * 1.5); cx.stroke(); }
+  // stepping stones path
+  cx.fillStyle = dim("#8f8790");
+  [[0.66, 0.97, 30], [0.62, 0.91, 24], [0.56, 0.85, 20], [0.5, 0.79, 16], [0.5, 0.72, 13], [0.42, 0.665, 10]].forEach(([x, y, r]) => { cx.beginPath(); cx.ellipse(W * x, H * y, r * Math.min(2, W / 300), r * 0.45 * Math.min(2, W / 300), 0, 0, 7); cx.fill(); });
+  // lantern
+  drawLantern(W * 0.06, H * 0.6, Math.min(W, H) * 0.14, night, T);
+  // slots and plants, back to front
+  const slots = gardenSlots();
+  for (const sl of slots) {
+    const p = G.plants.find(q => q.slot === sl.id);
+    // raked circle
+    cx.strokeStyle = dim(p ? "#b3a486" : "#bcae90"); cx.lineWidth = 1.2;
+    for (let k = 1; k <= 3; k++) { cx.beginPath(); cx.ellipse(sl.x, sl.y, sl.unit * 0.13 * k, sl.unit * 0.045 * k, 0, 0, 7); cx.stroke(); }
+    if (!p) {
+      if (G.seeds > 0) { const a = 0.25 + 0.2 * Math.sin(T * 2 + sl.id); cx.fillStyle = `rgba(255,248,225,${a})`; cx.font = `${Math.round(18 * sl.s + 6)}px sans-serif`; cx.textAlign = "center"; cx.fillText("+", sl.x, sl.y + 6 * sl.s); }
+      continue;
+    }
+    const info = plantInfo(p);
+    drawPlant(p, sl, info, T, night);
+    if (gardenSel === p.id) { cx.strokeStyle = "rgba(255,248,225,.8)"; cx.setLineDash([4, 5]); cx.beginPath(); cx.ellipse(sl.x, sl.y, sl.unit * 0.42, sl.unit * 0.13, 0, 0, 7); cx.stroke(); cx.setLineDash([]); }
+  }
+  // effects
+  for (let i = gardenFx.snips.length - 1; i >= 0; i--) {
+    const f = gardenFx.snips[i]; f.t += dt; f.x += f.vx * dt; f.y += f.vy * dt; f.vy += 60 * dt; f.r += f.vr * dt;
+    if (f.t > 1.6) { gardenFx.snips.splice(i, 1); continue; }
+    cx.save(); cx.globalAlpha = 1 - f.t / 1.6; cx.translate(f.x, f.y); cx.rotate(f.r); cx.fillStyle = f.c; cx.beginPath(); cx.ellipse(0, 0, 4, 2, 0, 0, 7); cx.fill(); cx.restore();
+  }
+  for (let i = gardenFx.sparkles.length - 1; i >= 0; i--) {
+    const f = gardenFx.sparkles[i]; f.t += dt; if (f.t > 1.4) { gardenFx.sparkles.splice(i, 1); continue; }
+    const r = 3 + f.t * 30; cx.strokeStyle = `rgba(255,240,200,${1 - f.t / 1.4})`; cx.lineWidth = 2; cx.beginPath(); cx.ellipse(f.x, f.y, r, r * 0.35, 0, 0, 7); cx.stroke();
+  }
+  // drifting sakura petals if any mature cherry
+  const cherry = G.plants.some(p => p.type === "sakura" && plantInfo(p).g > 0.6);
+  if (cherry && !state.still) {
+    if (gardenFx.petals.length < 14 && Math.random() < dt * 3) gardenFx.petals.push({ x: rand(0, W), y: rand(H * 0.3, H * 0.6), vx: rand(-12, -4), vy: rand(6, 14), r: rand(0, 6), t: 0 });
+    for (let i = gardenFx.petals.length - 1; i >= 0; i--) {
+      const f = gardenFx.petals[i]; f.t += dt; f.x += (f.vx + Math.sin(T + i) * 6) * dt; f.y += f.vy * dt; f.r += dt;
+      if (f.t > 12) { gardenFx.petals.splice(i, 1); continue; }
+      cx.save(); cx.globalAlpha = Math.min(1, (12 - f.t) / 3); cx.translate(f.x, f.y); cx.rotate(f.r); cx.fillStyle = "#f6c6d0"; cx.beginPath(); cx.ellipse(0, 0, 3.5, 2, 0, 0, 7); cx.fill(); cx.restore();
+    }
+  }
+  if (night > 0.3) { cx.fillStyle = `rgba(10,10,30,${(night - 0.3) * 0.25})`; cx.fillRect(0, 0, W, H); }
+}
+
+/* ---- plant drawing ---- */
+function drawPlant(p, sl, info, T, night) {
+  const rng = mulberry(p.seed), { g, wild } = info, sh = p.shaped || 0, u = sl.unit, x = sl.x, y = sl.y;
+  const sway = state.still ? 0 : Math.sin(T * 0.7 + p.seed % 7) * 0.02;
+  const shade = c => lerpC(c, "#1a1830", night * 0.55);
+  // shadow
+  cx.fillStyle = "rgba(60,50,40,.18)"; cx.beginPath(); cx.ellipse(x, y + 2, u * 0.28 * (0.4 + g), u * 0.06 * (0.4 + g), 0, 0, 7); cx.fill();
+  if (g < 0.14) { // seedling sprout for every plant
+    const h = u * (0.05 + g * 0.6);
+    cx.strokeStyle = shade("#5e8a4e"); cx.lineWidth = 2; cx.beginPath(); cx.moveTo(x, y); cx.quadraticCurveTo(x + sway * 40, y - h * 0.6, x, y - h); cx.stroke();
+    cx.fillStyle = shade("#7fae5e");
+    cx.beginPath(); cx.ellipse(x - h * 0.3, y - h, h * 0.32, h * 0.14, -0.5, 0, 7); cx.fill();
+    cx.beginPath(); cx.ellipse(x + h * 0.3, y - h * 1.05, h * 0.32, h * 0.14, 0.5, 0, 7); cx.fill();
+    return;
+  }
+  if (p.type === "maple" || p.type === "sakura") drawTreePlant(p.type, x, y, u, g, wild, sh, rng, sway, shade);
+  else if (p.type === "pine") drawPine(x, y, u, g, wild, sh, rng, sway, shade);
+  else if (p.type === "azalea") drawAzalea(x, y, u, g, wild, sh, rng, sway, shade, T);
+  else if (p.type === "iris") drawIris(x, y, u, g, wild, sh, rng, sway, shade);
+  else if (p.type === "bamboo") drawBamboo(x, y, u, g, wild, sh, rng, sway, shade);
+  else if (p.type === "wattle") drawWattle(x, y, u, g, wild, sh, rng, sway, shade);
+  else if (p.type === "bottlebrush") drawBottlebrush(x, y, u, g, wild, sh, rng, sway, shade);
+  else if (p.type === "lillypilly") drawLillyPilly(x, y, u, g, wild, sh, rng, sway, shade);
+  else if (p.type === "grasstree") drawGrassTree(x, y, u, g, wild, sh, rng, sway, shade);
+  else if (p.type === "kangaroopaw") drawKangarooPaw(x, y, u, g, wild, sh, rng, sway, shade);
+  else if (p.type === "treefern") drawTreeFern(x, y, u, g, wild, sh, rng, sway, shade);
+  else if (p.type === "waratah") drawWaratah(x, y, u, g, wild, sh, rng, sway, shade);
+}
+function drawTreePlant(type, x, y, u, g, wild, sh, rng, sway, shade) {
+  const maple = type === "maple";
+  const cols = maple ? ["#a8322b", "#c4452f", "#d9643a", "#8e2a2a", "#e07b45"] : ["#f6c6d0", "#f2b3c2", "#fbdbe2", "#e89bb0", "#fff0f3"];
+  const trunk = shade(maple ? "#4a3330" : "#3d2b2e");
+  const depth = 2 + Math.round(g * 3), len0 = u * (0.16 + 0.22 * g);
+  const tips = [];
+  function branch(bx, by, len, ang, dep, wid) {
+    const ex = bx + Math.cos(ang) * len, ey = by + Math.sin(ang) * len;
+    cx.strokeStyle = trunk; cx.lineWidth = Math.max(1, wid); cx.lineCap = "round";
+    cx.beginPath(); cx.moveTo(bx, by); cx.lineTo(ex, ey); cx.stroke();
+    const r1 = rng(), r2 = rng(), r3 = rng(), r4 = rng();
+    if (dep <= 0) { tips.push([ex, ey, ang, r1, r2, r3, r4]); return; }
+    const spread = 0.38 + r1 * 0.25;
+    branch(ex, ey, len * (0.68 + r2 * 0.12), ang - spread + sway, dep - 1, wid * 0.68);
+    branch(ex, ey, len * (0.68 + r3 * 0.12), ang + spread * (0.8 + r4 * 0.4) + sway, dep - 1, wid * 0.68);
+  }
+  branch(x, y, len0, -Math.PI / 2 + (rng() - 0.5) * 0.2, depth, u * 0.035 * (0.4 + g));
+  const lr = u * 0.055 * (0.5 + g * 0.7) * (1 + sh * 0.08);
+  for (const [tx, ty, ang, a, b, c, d] of tips) {
+    // wild shoot
+    if (a < wild * 0.85) {
+      const L = u * 0.16 * wild * (0.6 + b * 0.6), an = ang + (c - 0.5) * 0.8, ex = tx + Math.cos(an) * L, ey = ty + Math.sin(an) * L;
+      cx.strokeStyle = trunk; cx.lineWidth = 1; cx.beginPath(); cx.moveTo(tx, ty); cx.lineTo(ex, ey); cx.stroke();
+      cx.fillStyle = shade(cols[Math.floor(d * 5)]); cx.beginPath(); cx.arc(ex, ey, lr * 0.55, 0, 7); cx.fill();
+      cx.beginPath(); cx.arc((tx + ex) / 2, (ty + ey) / 2, lr * 0.4, 0, 7); cx.fill();
+    }
+    const n = 3 + sh;
+    for (let i = 0; i < n; i++) {
+      const aa = i / n * Math.PI * 2 + a * 3, rr = lr * (0.55 + 0.25 * Math.sin(i * 2.3 + b * 6));
+      cx.fillStyle = shade(cols[(i + Math.floor(c * 5)) % 5]); cx.globalAlpha = 0.9;
+      cx.beginPath(); cx.arc(tx + Math.cos(aa) * lr * 0.6, ty + Math.sin(aa) * lr * 0.45, rr, 0, 7); cx.fill();
+    }
+    cx.globalAlpha = 1;
+  }
+}
+function drawPine(x, y, u, g, wild, sh, rng, sway, shade) {
+  const h = u * (0.25 + 0.6 * g), lean = (rng() - 0.5) * 0.5;
+  const pts = []; // trunk curve points
+  cx.strokeStyle = shade("#3e3330"); cx.lineCap = "round"; cx.lineWidth = u * 0.04 * (0.4 + g);
+  cx.beginPath(); cx.moveTo(x, y);
+  for (let i = 1; i <= 12; i++) { const t = i / 12; const px = x + Math.sin(t * 3 + lean * 4) * u * 0.08 * g + lean * t * u * 0.25 + sway * t * 30, py = y - t * h; pts.push([px, py]); cx.lineTo(px, py); }
+  cx.stroke();
+  const pads = 2 + Math.round(g * 3) + Math.min(sh, 2);
+  const padW = u * (0.1 + 0.14 * g);
+  for (let i = 0; i < pads; i++) {
+    const t = 0.45 + 0.55 * (i / Math.max(1, pads - 1)), base = pts[Math.min(11, Math.floor(t * 11))];
+    const side = i === pads - 1 ? 0 : (i % 2 ? 1 : -1), off = side * padW * (0.75 + rng() * 0.3);
+    const w = padW * (1.15 - t * 0.5), ph = w * (0.34 - sh * 0.03);
+    const px = base[0] + off, py = base[1];
+    if (side) { cx.strokeStyle = shade("#3e3330"); cx.lineWidth = Math.max(1, u * 0.012); cx.beginPath(); cx.moveTo(base[0], base[1] + 4); cx.quadraticCurveTo(base[0] + off * 0.5, py + ph * 0.4, px, py + ph * 0.2); cx.stroke(); }
+    // shaggy needles when wild
+    const spikes = Math.round(wild * 26);
+    cx.strokeStyle = shade("#3f5e3a"); cx.lineWidth = 1.2;
+    for (let k = 0; k < 26; k++) { const a = rng() * Math.PI * 2, l = rng(); if (k >= spikes) continue; const sx = px + Math.cos(a) * w * 0.9, sy = py + Math.sin(a) * ph * 0.9; cx.beginPath(); cx.moveTo(sx, sy); cx.lineTo(sx + Math.cos(a) * w * 0.35 * (0.5 + l), sy + Math.sin(a) * ph * 0.6 * (0.5 + l) - 2); cx.stroke(); }
+    cx.fillStyle = shade("#2f4a34"); cx.beginPath(); cx.ellipse(px, py, w, ph, 0, 0, 7); cx.fill();
+    cx.fillStyle = shade("#4f7a4a"); cx.beginPath(); cx.ellipse(px, py - ph * 0.25, w * 0.88, ph * 0.6, 0, 0, 7); cx.fill();
+    cx.fillStyle = shade("#6e9a5e"); cx.beginPath(); cx.ellipse(px - w * 0.15, py - ph * 0.45, w * 0.5, ph * 0.28, 0, 0, 7); cx.fill();
+  }
+}
+function drawAzalea(x, y, u, g, wild, sh, rng, sway, shade, T) {
+  const w = u * (0.1 + 0.26 * g), h = w * 0.7;
+  // wild shoots behind
+  const shoots = Math.round(wild * 14);
+  cx.strokeStyle = shade("#4a6a3e"); cx.lineWidth = 1.3;
+  for (let i = 0; i < 14; i++) { const a = -Math.PI * (0.1 + rng() * 0.8), l = rng(); if (i >= shoots) continue; const sx = x + Math.cos(a) * w * 0.8, sy = y - h * 0.5 + Math.sin(a) * h * 0.8; const ex = sx + Math.cos(a) * w * 0.5 * (0.5 + l), ey = sy + Math.sin(a) * h * 0.6 * (0.5 + l); cx.beginPath(); cx.moveTo(sx, sy); cx.lineTo(ex, ey); cx.stroke(); cx.fillStyle = shade("#5c8048"); cx.beginPath(); cx.ellipse(ex, ey, 4, 2, a, 0, 7); cx.fill(); }
+  // dome
+  cx.fillStyle = shade("#3e5f38"); cx.beginPath(); cx.ellipse(x, y - h * 0.45, w, h * 0.62, 0, Math.PI, 0); cx.lineTo(x + w, y); cx.lineTo(x - w, y); cx.closePath(); cx.fill();
+  // texture
+  const bumps = 18 - sh * 3;
+  for (let i = 0; i < 18; i++) { const a = Math.PI + rng() * Math.PI, rr = rng(), s = rng(); if (i >= bumps) continue; cx.fillStyle = shade(s > 0.5 ? "#557d47" : "#4a7040"); cx.beginPath(); cx.arc(x + Math.cos(a) * w * 0.8 * rr, y - h * 0.45 + Math.sin(a) * h * 0.55 * rr, w * 0.16, 0, 7); cx.fill(); }
+  // flowers once grown
+  const flowers = Math.round(Math.max(0, g - 0.45) * 40 * (1 + sh * 0.2));
+  for (let i = 0; i < 40; i++) {
+    const a = Math.PI + 0.1 + rng() * (Math.PI - 0.2), rr = 0.35 + rng() * 0.65, c = rng();
+    if (i >= flowers) continue;
+    const fx = x + Math.cos(a) * w * 0.9 * rr, fy = y - h * 0.45 + Math.sin(a) * h * 0.62 * rr;
+    cx.fillStyle = shade(c > 0.5 ? "#e86a9a" : "#f294b5"); cx.beginPath(); cx.arc(fx, fy, w * 0.07 + 1, 0, 7); cx.fill();
+  }
+}
+function drawIris(x, y, u, g, wild, sh, rng, sway, shade) {
+  const n = 4 + Math.round(g * 6), H0 = u * (0.12 + 0.3 * g);
+  for (let i = 0; i < n; i++) {
+    const off = (i / (n - 1) - 0.5) * u * 0.14, bend = (rng() - 0.5) * 0.6 + (i % 2 ? 1 : -1) * wild * 0.9, hh = H0 * (0.7 + rng() * 0.4) * (1 - wild * 0.25);
+    const tx = x + off + bend * hh * 0.6 + sway * 20, ty = y - hh + wild * hh * 0.35 * Math.abs(bend);
+    cx.fillStyle = shade(wild > 0.5 && i % 3 === 0 ? "#7a8a4a" : (i % 2 ? "#5e8a4e" : "#4f7a42"));
+    cx.beginPath(); cx.moveTo(x + off - 3, y); cx.quadraticCurveTo(x + off + bend * hh * 0.2, y - hh * 0.5, tx, ty); cx.quadraticCurveTo(x + off + bend * hh * 0.2 + 5, y - hh * 0.5, x + off + 3, y); cx.fill();
+  }
+  const flowers = g > 0.55 ? 1 + Math.min(3, sh) + (g > 0.9 ? 1 : 0) : 0;
+  for (let i = 0; i < flowers; i++) {
+    const fx = x + (i - (flowers - 1) / 2) * u * 0.07 + sway * 30, fy = y - H0 * (1.05 + (i % 2) * 0.12), s = u * 0.035;
+    cx.strokeStyle = shade("#4f7a42"); cx.lineWidth = 1.5; cx.beginPath(); cx.moveTo(fx, fy); cx.lineTo(x + (i - 1) * 3, y); cx.stroke();
+    cx.fillStyle = shade("#5b3d8f");
+    cx.beginPath(); cx.ellipse(fx - s * 0.7, fy + s * 0.3, s * 0.8, s * 0.4, 0.6, 0, 7); cx.fill();
+    cx.beginPath(); cx.ellipse(fx + s * 0.7, fy + s * 0.3, s * 0.8, s * 0.4, -0.6, 0, 7); cx.fill();
+    cx.fillStyle = shade("#7d5cb8"); cx.beginPath(); cx.ellipse(fx, fy - s * 0.4, s * 0.38, s * 0.85, 0, 0, 7); cx.fill();
+    cx.fillStyle = shade("#f0c84a"); cx.beginPath(); cx.ellipse(fx, fy + s * 0.2, s * 0.15, s * 0.3, 0, 0, 7); cx.fill();
+  }
+}
+function drawBamboo(x, y, u, g, wild, sh, rng, sway, shade) {
+  const culms = 1 + Math.round(g * 4) + Math.round(wild * 2);
+  for (let i = 0; i < 7; i++) {
+    const off = (rng() - 0.5) * u * 0.18, hh = u * (0.2 + 0.7 * g) * (0.7 + rng() * 0.4), lean = (rng() - 0.5) * (0.12 + wild * 0.5), r5 = rng();
+    if (i >= culms) continue;
+    const tx = x + off + lean * hh + sway * hh, ty = y - hh;
+    cx.strokeStyle = shade(i % 2 ? "#7fa35a" : "#6b9150"); cx.lineWidth = Math.max(2, u * 0.022); cx.lineCap = "butt";
+    cx.beginPath(); cx.moveTo(x + off, y); cx.lineTo(tx, ty); cx.stroke();
+    const segs = 5 + Math.round(g * 4);
+    cx.strokeStyle = shade("#4e6e3a"); cx.lineWidth = 1.2;
+    for (let k = 1; k < segs; k++) { const t = k / segs, sx = x + off + (tx - x - off) * t, sy = y + (ty - y) * t; cx.beginPath(); cx.moveTo(sx - u * 0.014, sy); cx.lineTo(sx + u * 0.014, sy); cx.stroke();
+      if (t > 0.45 && (k + i) % 2 === 0) { // leaves
+        const dir = (k % 2 ? 1 : -1), L = u * 0.07 * (1 + wild * 0.4);
+        cx.fillStyle = shade("#6f9a4c");
+        for (let j = 0; j < 2 + (wild > 0.5 ? 1 : 0); j++) { cx.save(); cx.translate(sx, sy); cx.rotate(dir * (0.5 + j * 0.35 + wild * 0.3 * r5)); cx.beginPath(); cx.ellipse(dir * L * 0.5, 0, L * 0.5, L * 0.09, 0, 0, 7); cx.fill(); cx.restore(); }
+      }
+    }
+  }
+}
+
+/* ---- Australian native plants ---- */
+function branchTree(x, y, u, g, sway, rng, trunkCol, lenF, depthAdd) {
+  const depth = 2 + Math.round(g * 3) + (depthAdd || 0), len0 = u * (0.14 + 0.2 * g) * (lenF || 1), tips = [];
+  function br(bx, by, len, ang, dep, wid) {
+    const ex = bx + Math.cos(ang) * len, ey = by + Math.sin(ang) * len;
+    cx.strokeStyle = trunkCol; cx.lineWidth = Math.max(1, wid); cx.lineCap = "round";
+    cx.beginPath(); cx.moveTo(bx, by); cx.lineTo(ex, ey); cx.stroke();
+    const r1 = rng(), r2 = rng(), r3 = rng(), r4 = rng();
+    if (dep <= 0) { tips.push([ex, ey, ang, r1, r2, r3, r4]); return; }
+    const sp = 0.35 + r1 * 0.3;
+    br(ex, ey, len * (0.68 + r2 * 0.12), ang - sp + sway, dep - 1, wid * 0.66);
+    br(ex, ey, len * (0.68 + r3 * 0.12), ang + sp * (0.8 + r4 * 0.4) + sway, dep - 1, wid * 0.66);
+  }
+  br(x, y, len0, -Math.PI / 2 + (rng() - 0.5) * 0.25, depth, u * 0.032 * (0.4 + g));
+  return tips;
+}
+function wildShoot(tx, ty, ang, a, b, c, wild, u, col, tipCol, r) {
+  if (a >= wild * 0.85) return;
+  const L = u * 0.15 * wild * (0.6 + b * 0.6), an = ang + (c - 0.5) * 0.8, ex = tx + Math.cos(an) * L, ey = ty + Math.sin(an) * L;
+  cx.strokeStyle = col; cx.lineWidth = 1; cx.beginPath(); cx.moveTo(tx, ty); cx.lineTo(ex, ey); cx.stroke();
+  cx.fillStyle = tipCol; cx.beginPath(); cx.arc(ex, ey, r, 0, 7); cx.fill();
+}
+function drawWattle(x, y, u, g, wild, sh, rng, sway, shade) {
+  const trunk = shade("#4b3b33"), tips = branchTree(x, y, u, g, sway, rng, trunk, 1, 0);
+  const lr = u * 0.05 * (0.5 + g * 0.7);
+  for (const [tx, ty, ang, a, b, c, d] of tips) {
+    wildShoot(tx, ty, ang, a, b, c, wild, u, trunk, shade("#7f9466"), lr * 0.5);
+    for (let i = 0; i < 4; i++) { const aa = i * 1.7 + a * 6; cx.fillStyle = shade(i % 2 ? "#7f9466" : "#6c8457"); cx.beginPath(); cx.ellipse(tx + Math.cos(aa) * lr * 0.7, ty + Math.sin(aa) * lr * 0.5, lr * 0.75, lr * 0.32, aa, 0, 7); cx.fill(); }
+    if (g > 0.45) { // golden puffballs
+      const n = 4 + sh * 2;
+      for (let i = 0; i < n; i++) { const aa = i / n * 6.28 + b * 5, rr = lr * (0.4 + 0.6 * ((i * 37 + Math.floor(c * 10)) % 10) / 10); cx.fillStyle = shade(i % 3 ? "#f2c62f" : "#f7d94c"); cx.beginPath(); cx.arc(tx + Math.cos(aa) * rr, ty + Math.sin(aa) * rr * 0.8, lr * 0.2 + 1, 0, 7); cx.fill(); }
+    }
+  }
+}
+function drawBottlebrush(x, y, u, g, wild, sh, rng, sway, shade) {
+  const trunk = shade("#5a463d"), tips = branchTree(x, y, u, g, sway, rng, trunk, 0.95, 0);
+  const lr = u * 0.05 * (0.5 + g * 0.7);
+  for (const [tx, ty, ang, a, b, c, d] of tips) {
+    wildShoot(tx, ty, ang, a, b, c, wild, u, trunk, shade("#5f7d4a"), lr * 0.45);
+    cx.strokeStyle = shade("#5f7d4a"); cx.lineWidth = 1.4;
+    for (let i = 0; i < 6; i++) { const aa = ang + (i - 2.5) * 0.45; cx.beginPath(); cx.moveTo(tx, ty); cx.lineTo(tx + Math.cos(aa) * lr * 1.2, ty + Math.sin(aa) * lr * 1.2); cx.stroke(); }
+    if (g > 0.45 && d < 0.6 + sh * 0.13) { // red brush flower hanging below the tip
+      const bx = tx - Math.cos(ang) * lr * 0.4, by = ty - Math.sin(ang) * lr * 0.4 + lr * 0.5;
+      cx.save(); cx.translate(bx, by); cx.rotate(ang + Math.PI / 2 + 0.2);
+      cx.strokeStyle = shade("#c8292f"); cx.lineWidth = 1;
+      for (let k = 0; k < 12; k++) { const yy = -lr * 0.7 + k * lr * 0.12; cx.beginPath(); cx.moveTo(-lr * 0.32, yy); cx.lineTo(lr * 0.32, yy); cx.stroke(); }
+      cx.fillStyle = shade("#e03a3e"); cx.beginPath(); cx.ellipse(0, 0, lr * 0.25, lr * 0.75, 0, 0, 7); cx.fill();
+      cx.restore();
+    }
+  }
+}
+function drawLillyPilly(x, y, u, g, wild, sh, rng, sway, shade) {
+  const balls = 1 + Math.min(2, Math.floor(g * 2.2)), R = u * (0.05 + 0.1 * g);
+  const h = R * 0.8;
+  cx.strokeStyle = shade("#5a4a40"); cx.lineWidth = Math.max(2, u * 0.025); cx.lineCap = "round";
+  const tops = [];
+  for (let i = 0; i < balls; i++) {
+    const bx = x + (i === 0 ? 0 : (i === 1 ? -R * 1.1 : R * 1.1)), by = y - h - R * (i === 0 ? 1.4 : 0.6) - (i === 0 ? R * 0.6 : 0);
+    cx.beginPath(); cx.moveTo(x, y); cx.quadraticCurveTo(x + (bx - x) * 0.2, by + R, bx, by); cx.stroke(); tops.push([bx, by, i === 0 ? R : R * 0.75]);
+  }
+  for (const [bx, by, r] of tops) {
+    const bumps = 22;
+    for (let k = 0; k < bumps; k++) { // pink new growth when wild
+      const a = rng() * 6.28, l = rng();
+      if (k < Math.round(wild * bumps)) { cx.fillStyle = shade(l > 0.5 ? "#d65a7a" : "#b84868"); cx.beginPath(); cx.ellipse(bx + Math.cos(a) * r * (1 + 0.35 * wild), by + Math.sin(a) * r * (0.9 + 0.3 * wild), r * 0.16, r * 0.1, a, 0, 7); cx.fill(); }
+    }
+    cx.fillStyle = shade("#2f5a36"); cx.beginPath(); cx.arc(bx, by, r, 0, 7); cx.fill();
+    cx.fillStyle = shade("#3f7444"); cx.beginPath(); cx.arc(bx - r * 0.15, by - r * 0.18, r * 0.78, 0, 7); cx.fill();
+    cx.fillStyle = shade("#5a9358"); cx.beginPath(); cx.ellipse(bx - r * 0.3, by - r * 0.42, r * 0.35, r * 0.2, -0.4, 0, 7); cx.fill();
+  }
+}
+function drawGrassTree(x, y, u, g, wild, sh, rng, sway, shade) {
+  const th = u * (0.03 + 0.22 * Math.max(0, g - 0.25)), tw = u * 0.05 * (0.5 + g);
+  // blackened trunk
+  cx.fillStyle = shade("#2a2324"); cx.beginPath(); cx.moveTo(x - tw * 0.5, y); cx.lineTo(x - tw * 0.42, y - th); cx.lineTo(x + tw * 0.42, y - th); cx.lineTo(x + tw * 0.5, y); cx.closePath(); cx.fill();
+  const cyT = y - th, L = u * (0.1 + 0.18 * g);
+  // dead skirt when wild
+  const skirt = Math.round(wild * 40);
+  cx.strokeStyle = shade("#8c7a56"); cx.lineWidth = 1;
+  for (let i = 0; i < 40; i++) { const a = Math.PI * (0.15 + 0.7 * rng()); if (i >= skirt) continue; cx.beginPath(); cx.moveTo(x, cyT); cx.quadraticCurveTo(x + Math.cos(a) * L * 0.6 * (rng() > 0.5 ? 1 : -1), cyT + L * 0.2, x + (rng() - 0.5) * L * 0.9, cyT + L * (0.5 + 0.4 * rng())); cx.stroke(); }
+  // fountain of fine leaves
+  const n = 30 + Math.round(g * 40);
+  for (let i = 0; i < n; i++) {
+    const a = -Math.PI * (0.05 + 0.9 * (i / n)) + (rng() - 0.5) * 0.1, ll = L * (0.7 + rng() * 0.4);
+    const ex = x + Math.cos(a) * ll, ey = cyT + Math.sin(a) * ll * 0.8;
+    cx.strokeStyle = shade(i % 3 ? "#6f8f4e" : "#86a65c"); cx.lineWidth = 1.1;
+    cx.beginPath(); cx.moveTo(x, cyT); cx.quadraticCurveTo(x + Math.cos(a) * ll * 0.5, cyT + Math.sin(a) * ll * 0.6, ex + sway * 30, ey + ll * 0.25 * Math.abs(Math.cos(a))); cx.stroke();
+  }
+  if (g > 0.7) { // flower spike
+    const sh2 = u * 0.3 * (g - 0.6) * (1 + sh * 0.1);
+    cx.strokeStyle = shade("#5c4a3a"); cx.lineWidth = 2; cx.beginPath(); cx.moveTo(x, cyT); cx.lineTo(x + sway * 40, cyT - L * 0.6); cx.stroke();
+    cx.fillStyle = shade("#d8c690"); cx.beginPath(); cx.ellipse(x + sway * 50, cyT - L * 0.6 - sh2 / 2, u * 0.014, sh2 / 2, 0, 0, 7); cx.fill();
+  }
+}
+function drawKangarooPaw(x, y, u, g, wild, sh, rng, sway, shade) {
+  const n = 6 + Math.round(g * 6), L = u * (0.08 + 0.12 * g);
+  for (let i = 0; i < n; i++) { const a = -Math.PI * (0.2 + 0.6 * (i / (n - 1))), ll = L * (0.7 + rng() * 0.4); cx.strokeStyle = shade(i % 2 ? "#5f8a52" : "#4e7a46"); cx.lineWidth = 2.4; cx.beginPath(); cx.moveTo(x, y); cx.quadraticCurveTo(x + Math.cos(a) * ll * 0.4, y - ll * 0.6, x + Math.cos(a) * ll, y + Math.sin(a) * ll); cx.stroke(); }
+  const stems = g > 0.4 ? 1 + Math.round((g - 0.4) * 5) + Math.min(2, sh) : 0, SH = u * (0.2 + 0.25 * g);
+  for (let i = 0; i < stems; i++) {
+    const ox = (i - (stems - 1) / 2) * u * 0.05, tx = x + ox * 1.6 + sway * 40, ty = y - SH * (0.85 + 0.15 * ((i * 7) % 3) / 2), spent = i < Math.round(wild * 0.5 * stems);
+    cx.strokeStyle = shade(spent ? "#6b5a44" : "#a8343a"); cx.lineWidth = 2; cx.beginPath(); cx.moveTo(x + ox * 0.3, y - L * 0.3); cx.lineTo(tx, ty); cx.stroke();
+    for (let k = 0; k < 4; k++) { // paw flowers
+      const fa = -Math.PI / 2 + (k - 1.5) * 0.5, fx = tx + Math.cos(fa) * u * 0.02, fy = ty + Math.sin(fa) * u * 0.02;
+      cx.save(); cx.translate(fx, fy); cx.rotate(fa + Math.PI / 2);
+      cx.fillStyle = shade(spent ? "#7a6448" : "#c3363c"); cx.beginPath(); cx.ellipse(0, -u * 0.02, u * 0.009, u * 0.022, 0, 0, 7); cx.fill();
+      cx.fillStyle = shade(spent ? "#6b5a44" : "#e05048"); cx.beginPath(); cx.ellipse(0, -u * 0.04, u * 0.011, u * 0.008, 0, 0, 7); cx.fill();
+      cx.restore();
+    }
+  }
+}
+function drawTreeFern(x, y, u, g, wild, sh, rng, sway, shade) {
+  const th = u * (0.04 + 0.32 * Math.max(0, g - 0.2)), tw = u * 0.045;
+  cx.fillStyle = shade("#4a3a2e"); cx.fillRect(x - tw / 2, y - th, tw, th);
+  cx.strokeStyle = shade("#3a2d24"); cx.lineWidth = 1;
+  for (let yy = y - 4; yy > y - th; yy -= 5) { cx.beginPath(); cx.moveTo(x - tw / 2, yy); cx.lineTo(x + tw / 2, yy - 2); cx.stroke(); }
+  const topY = y - th, fronds = 6 + Math.round(g * 6) + Math.round(wild * 3), L = u * (0.16 + 0.3 * g);
+  for (let i = 0; i < fronds; i++) {
+    const dead = i >= fronds - Math.round(wild * 3);
+    const a = dead ? Math.PI * (0.25 + 0.5 * rng()) : -Math.PI * (0.08 + 0.84 * (i / Math.max(1, fronds - 1 - Math.round(wild * 3)))) + (rng() - 0.5) * 0.15;
+    const ll = L * (0.75 + rng() * 0.35) * (dead ? 0.7 : 1);
+    const ex = x + Math.cos(a) * ll + sway * 30, ey = topY + Math.sin(a) * ll * (dead ? 1 : 0.55) + (dead ? 0 : ll * 0.35);
+    const mx = x + Math.cos(a) * ll * 0.5, my = topY + Math.sin(a) * ll * 0.5 - (dead ? 0 : ll * 0.1);
+    const col = shade(dead ? "#7d6a4a" : (i % 2 ? "#4f7f45" : "#5f9050"));
+    cx.strokeStyle = col; cx.lineWidth = 1.6; cx.beginPath(); cx.moveTo(x, topY); cx.quadraticCurveTo(mx, my, ex, ey); cx.stroke();
+    cx.lineWidth = 1;
+    for (let k = 1; k < 10; k++) { // leaflets
+      const t = k / 10, px = (1 - t) * (1 - t) * x + 2 * (1 - t) * t * mx + t * t * ex, py = (1 - t) * (1 - t) * topY + 2 * (1 - t) * t * my + t * t * ey;
+      const dx = 2 * (1 - t) * (mx - x) + 2 * t * (ex - mx), dy = 2 * (1 - t) * (my - topY) + 2 * t * (ey - my), dl = Math.hypot(dx, dy) || 1, nx = -dy / dl, ny = dx / dl, lw = ll * 0.12 * (1 - t * 0.7);
+      cx.beginPath(); cx.moveTo(px - nx * lw, py - ny * lw + lw * 0.3); cx.lineTo(px, py); cx.lineTo(px + nx * lw, py + ny * lw + lw * 0.3); cx.stroke();
+    }
+  }
+}
+function drawWaratah(x, y, u, g, wild, sh, rng, sway, shade) {
+  const stems = 2 + Math.round(g * 3), SH = u * (0.16 + 0.3 * g);
+  for (let i = 0; i < stems + Math.round(wild * 2); i++) {
+    const lean = (i - stems / 2) * 0.22 + (rng() - 0.5) * 0.2 + (i >= stems ? (rng() - 0.5) * 0.9 : 0), hh = SH * (0.7 + rng() * 0.35) * (i >= stems ? 0.8 : 1);
+    const tx = x + Math.sin(lean) * hh + sway * 25, ty = y - Math.cos(lean) * hh;
+    cx.strokeStyle = shade("#4c5a3a"); cx.lineWidth = 2; cx.beginPath(); cx.moveTo(x, y); cx.lineTo(tx, ty); cx.stroke();
+    for (let k = 1; k < 5; k++) { const t = k / 5, lx = x + (tx - x) * t, ly = y + (ty - y) * t, s = k % 2 ? 1 : -1; cx.fillStyle = shade("#3e6338"); cx.beginPath(); cx.ellipse(lx + s * u * 0.025, ly, u * 0.03, u * 0.009, s * 0.5, 0, 7); cx.fill(); }
+    if (g > 0.5 && i < stems && rng() < 0.55 + sh * 0.15 + (i === 0 ? 1 : 0)) { // flower head
+      const r = u * 0.042 * (0.8 + g * 0.5);
+      cx.fillStyle = shade("#b81f2c"); // bracts
+      for (let k = 0; k < 7; k++) { const a = Math.PI * (0.05 + k / 6 * 0.9); cx.beginPath(); cx.ellipse(tx + Math.cos(a) * r * 0.9, ty + Math.sin(a) * r * 0.5, r * 0.55, r * 0.2, a, 0, 7); cx.fill(); }
+      cx.fillStyle = shade("#d72f3a"); cx.beginPath(); cx.ellipse(tx, ty - r * 0.35, r * 0.75, r * 0.85, 0, 0, 7); cx.fill();
+      cx.fillStyle = shade("#ef5a5a"); for (let k = 0; k < 8; k++) { cx.beginPath(); cx.arc(tx + (rng() - 0.5) * r, ty - r * 0.4 + (rng() - 0.5) * r, r * 0.12, 0, 7); cx.fill(); }
+    }
+  }
+}
+
+/* ---- garden interaction ---- */
+let gardenSel = null, removeArmed = false;
+function gardenStatus() {
+  const n = G.plants.length;
+  return `${n} ${n === 1 ? "plant" : "plants"} growing · ${G.seeds} ${G.seeds === 1 ? "seed" : "seeds"} · ${G.trims} ${G.trims === 1 ? "trim" : "trims"}`;
+}
+function openGarden() { audioInit(); gardenSel = null; closeSheet(); $("gardenStatus").textContent = gardenStatus(); show("garden"); }
+function refreshGardenUI() { $("gardenStatus").textContent = gardenStatus(); }
+function slotAt(px, py) {
+  const slots = gardenSlots().slice().reverse(); // front first
+  for (const sl of slots) {
+    const p = G.plants.find(q => q.slot === sl.id), h = p ? sl.unit * (0.2 + 0.8 * plantInfo(p).g) : sl.unit * 0.2;
+    if (px > sl.x - sl.unit * 0.32 && px < sl.x + sl.unit * 0.32 && py > sl.y - h && py < sl.y + sl.unit * 0.1) return { sl, p };
+  }
+  return null;
+}
+function gardenTap(px, py) {
+  const hit = slotAt(px, py);
+  removeArmed = false;
+  if (!hit) { gardenSel = null; closeSheet(); return; }
+  if (hit.p) { gardenSel = hit.p.id; showPlantSheet(hit.p); }
+  else { gardenSel = null; showPlantPicker(hit.sl); }
+}
+function closeSheet() { $("gardenSheet").classList.remove("open"); }
+function openSheet(html) { const s = $("gardenSheet"); s.innerHTML = html; s.classList.add("open"); }
+function showPlantPicker(sl) {
+  if (G.seeds <= 0) {
+    openSheet(`<h3>No seeds just now</h3><p>Each breathing or colouring moment earns a seed. Come back after your next moment to plant here.</p><div class="row"><button class="btn primary" data-sheet-close>Okay</button></div>`);
+  } else {
+    const optsFor = native => Object.entries(PLANTS).filter(([, pl]) => !!pl.native === native).map(([k, pl]) => {
+      const locked = state.moments < pl.unlock;
+      return `<button class="plant-opt" data-plant="${k}" ${locked ? "disabled" : ""}><canvas width="120" height="120" data-preview="${k}"></canvas><b>${pl.name}</b><span>${locked ? `Unlocks after ${pl.unlock} moments` : pl.about}</span></button>`;
+    }).join("");
+    openSheet(`<h3>Plant a seed</h3><p>You have ${G.seeds} ${G.seeds === 1 ? "seed" : "seeds"}. Plants grow in real time, even while you're away.</p><div class="plant-group">Japanese garden</div><div class="plant-grid">${optsFor(false)}</div><div class="plant-group">Australian natives</div><div class="plant-grid">${optsFor(true)}</div><div class="row"><button class="btn quiet" data-sheet-close>Not now</button></div>`);
+    document.querySelectorAll("[data-preview]").forEach(c => drawPreview(c, c.dataset.preview));
+    document.querySelectorAll("[data-plant]").forEach(b => b.onclick = () => plantSeed(sl, b.dataset.plant));
+  }
+  wireSheet();
+}
+function drawPreview(c, type) {
+  const ctx2 = c.getContext("2d"), saved = cx;
+  // draw a fully grown sample into the preview using the shared drawing functions
+  ctx2.clearRect(0, 0, 120, 120);
+  ctxSwap(ctx2, () => drawPlant({ type, seed: 7 + type.length * 13, shaped: 1, planted: 0 }, { x: 60, y: 110, unit: ({ maple: 78, sakura: 78, wattle: 80, bottlebrush: 80, treefern: 100, grasstree: 120, lillypilly: 120 })[type] || 120 }, { g: 0.85, wild: 0, stage: "" }, 0, 0));
+}
+function ctxSwap(ctx2, fn) { const keep = cx; cxRef(ctx2); try { fn(); } finally { cxRef(keep); } }
+function plantSeed(sl, type) {
+  if (G.seeds <= 0) return;
+  G.seeds--; G.plants.push({ id: G.nextId++, slot: sl.id, type, planted: gNow(), lastTrim: 0, shaped: 0, seed: Math.floor(Math.random() * 1e9) });
+  save(); closeSheet(); refreshGardenUI(); chime(); setTimeout(chime, 180);
+  gardenFx.sparkles.push({ x: sl.x, y: sl.y, t: 0 });
+  gardenToast(`${PLANTS[type].name} planted. Check back over the next few days to watch it grow.`);
+}
+function showPlantSheet(p) {
+  const info = plantInfo(p), pl = PLANTS[p.type];
+  const canTrim = info.wild >= 0.08, hasTrim = G.trims > 0;
+  let trimNote = "";
+  if (!canTrim) trimNote = info.g < 0.5 ? "Still young. It won't need trimming for a while." : "Neat and tidy. It will need a trim again in a day or two.";
+  else if (!hasTrim) trimNote = "It's getting a little wild. Visit tomorrow to earn a trim.";
+  else trimNote = info.wild > 0.6 ? "It's grown quite wild. A trim will tidy its shape." : "A few stray shoots. A light trim will help.";
+  openSheet(`<h3>${pl.name}</h3>
+    <p class="meta">${info.stage} · planted ${ago(info.age)}${p.shaped ? ` · shaped ${Math.min(3, p.shaped)} of 3` : ""}</p>
+    <div class="growbar"><i style="width:${Math.round(info.g * 100)}%"></i></div>
+    <p>${trimNote}</p>
+    <div class="row">
+      <button class="btn primary" id="trimBtn" ${canTrim && hasTrim ? "" : "disabled"}>Trim (${G.trims} left)</button>
+      <button class="btn quiet" id="removeBtn">Remove</button>
+      <button class="btn" data-sheet-close>Close</button>
+    </div>`);
+  $("trimBtn").onclick = () => trimPlant(p);
+  $("removeBtn").onclick = () => {
+    if (!removeArmed) { removeArmed = true; $("removeBtn").textContent = "Tap again to remove"; return; }
+    G.plants = G.plants.filter(q => q.id !== p.id); save(); gardenSel = null; closeSheet(); refreshGardenUI();
+    gardenToast("Removed. The space is ready for something new.");
+  };
+  wireSheet();
+}
+function wireSheet() { document.querySelectorAll("[data-sheet-close]").forEach(b => b.onclick = () => { gardenSel = null; closeSheet(); }); }
+function trimPlant(p) {
+  if (G.trims <= 0) return;
+  G.trims--; p.lastTrim = gNow(); p.shaped = Math.min(3, (p.shaped || 0) + 1); save();
+  const sl = gardenSlots().find(s => s.id === p.slot);
+  const col = { maple: "#c4452f", sakura: "#f2b3c2", pine: "#4f7a4a", azalea: "#557d47", iris: "#5e8a4e", bamboo: "#6f9a4c", wattle: "#7f9466", bottlebrush: "#5f7d4a", lillypilly: "#d65a7a", grasstree: "#8c7a56", kangaroopaw: "#6b5a44", treefern: "#7d6a4a", waratah: "#3e6338" }[p.type];
+  for (let i = 0; i < 16; i++) gardenFx.snips.push({ x: sl.x + rand(-1, 1) * sl.unit * 0.3, y: sl.y - rand(0.2, 0.8) * sl.unit * 0.6, vx: rand(-30, 30), vy: rand(-40, 0), r: rand(0, 6), vr: rand(-4, 4), t: 0, c: col });
+  snip(); setTimeout(snip, 220);
+  refreshGardenUI(); showPlantSheet(p);
+  gardenToast(pick(["Beautifully shaped.", "A little care goes a long way.", "Tidy and calm.", "Like the garden, you grow with patience."]));
+}
+function snip() {
+  if (!AC || !state.sound) return;
+  const t = AC.currentTime, len = AC.sampleRate * 0.06, buf = AC.createBuffer(1, len, AC.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3);
+  const src = AC.createBufferSource(); src.buffer = buf; const f = AC.createBiquadFilter(); f.type = "highpass"; f.frequency.value = 2500;
+  const g = AC.createGain(); g.gain.value = 0.25; src.connect(f); f.connect(g); g.connect(master); src.start(t);
+}
+function gardenToast(text) {
+  const e = $("gardenToast"); e.textContent = text; e.classList.add("vis");
+  clearTimeout(gardenToast.t); gardenToast.t = setTimeout(() => e.classList.remove("vis"), 4200);
+}
+$("goGarden").onclick = openGarden;
+cv.addEventListener("pointerdown", e => { if (scene.mode === "garden") gardenTap(e.clientX, e.clientY); });
+
 /* ============ Main loop ============ */
 let lastT = performance.now();
 function loop(now) {
