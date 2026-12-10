@@ -135,6 +135,10 @@ input[type=range]{width:96px;accent-color:var(--washi)}
 #gardenSheet .meta{color:var(--text);opacity:.85}
 .growbar{height:6px;border-radius:9px;background:rgba(255,255,255,.12);margin:0 auto 12px;max-width:300px;overflow:hidden}
 .growbar i{display:block;height:100%;background:linear-gradient(90deg,#7fae5e,#c9dc8a);border-radius:9px}
+.page-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:12px}
+.page-opt{border:1px solid var(--line);background:rgba(255,255,255,.05);border-radius:14px;padding:6px 6px 8px;color:var(--text);cursor:pointer;font:500 12.5px var(--sans)}
+.page-opt.on{border-color:var(--washi);box-shadow:0 0 0 2px rgba(244,234,214,.5)}
+.page-opt canvas{width:100%;height:auto;aspect-ratio:1;display:block;border-radius:9px;margin-bottom:6px}
 .plant-group{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin:6px 0 8px;text-align:left}
 .plant-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px}
 .plant-opt{border:1px solid var(--line);background:rgba(255,255,255,.05);border-radius:16px;padding:6px 4px 10px;color:var(--text);cursor:pointer;font-family:var(--sans)}
@@ -282,6 +286,15 @@ input[type=range]{width:96px;accent-color:var(--washi)}
   </div>
 </div>
 
+<!-- PAGES -->
+<div class="modal" id="pagesModal" role="dialog" aria-modal="true" aria-labelledby="pagesTitle">
+  <div class="panel" style="max-height:86vh;overflow:auto;max-width:560px">
+    <h2 id="pagesTitle">Choose a page</h2>
+    <div id="pagesBody"></div>
+    <div class="row" style="margin-top:12px"><button class="btn primary" data-close>Close</button></div>
+  </div>
+</div>
+
 <!-- SAVED PICTURE -->
 <div class="modal" id="picModal" role="dialog" aria-modal="true">
   <div class="panel" style="text-align:center">
@@ -301,6 +314,7 @@ input[type=range]{width:96px;accent-color:var(--washi)}
     <div class="toggle">Show breath counts<button class="switch" data-set="counts" aria-label="Breath counts"></button></div>
     <div class="toggle">Reduce motion<button class="switch" data-set="still" aria-label="Reduce motion"></button></div>
     <p class="note" id="hapticNote"></p>
+    <div class="row" id="hapticTestRow" style="margin-top:8px"><button class="btn" id="hapticTest">Test haptics</button></div>
     <p class="note">Everything stays on this device. No account, no ads.<br>To install: in your browser menu, choose <b>Add to Home Screen</b>.</p>
     <div class="row" style="margin-top:14px"><button class="btn primary" data-close>Close</button></div>
   </div>
@@ -452,6 +466,22 @@ function drawSoundIcon() {
     : '<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M17 9l5 6M22 9l-5 6"/>';
 }
 const CAN_VIBRATE = typeof navigator.vibrate === "function";
+// One vibration pattern per breath phase, so timing stays smooth even if the screen is busy.
+// Breathe in: pulses get closer together. Breathe out: pulses spread apart. Holds: one soft pulse.
+function phasePattern(k, dur) {
+  const ms = dur * 1000, out = [];
+  if (k === "holdIn" || k === "holdOut") return [40];
+  let t = 0, i = 0;
+  while (t < ms - 120) {
+    const f = t / ms, on = k === "in" ? 45 : 35;
+    const gap = k === "in" ? 650 - 450 * f : 220 + 650 * f;
+    out.push(on); t += on;
+    if (t + gap >= ms - 60) break;
+    out.push(Math.round(gap)); t += gap; i++;
+  }
+  if (k === "in") out[0] = 80; // a clear start to each in-breath
+  return out;
+}
 function buzz(p) { if (state.vibrate && CAN_VIBRATE) try { navigator.vibrate(p); } catch (e) {} }
 // iPhone Safari has no vibration API, but toggling a native switch gives one haptic tick during a tap
 const hapLabel = document.createElement("label"); hapLabel.setAttribute("aria-hidden", "true");
@@ -788,7 +818,7 @@ function phaseDur() {
 function phaseStart() {
   const k = sess.p.phases[sess.phase][0];
   $("phase").textContent = PHASE_TEXT[k];
-  if (k === "in") buzz(35); else if (k === "out") buzz([15, 70, 15]);
+  buzz(phasePattern(k, phaseDur()));
   if (k === "out") scene.ripples.push({ t: 0, r0: Math.min(W, H) * 0.12 });
 }
 function updateBreathe(dt) {
@@ -813,11 +843,6 @@ function updateBreathe(dt) {
   // encouragements about every 55 s
   if (sess.el - sess.lastEnc > 55 && sess.el > 30) { sess.lastEnc = sess.el; encourage(pick(ENCOURAGE)); }
   toneUpdate(scene.breath, true);
-  if (state.vibrate && CAN_VIBRATE && sess.el >= (sess.nextTick || 0)) {
-    if (k === "in") { buzz(14); sess.nextTick = sess.el + (0.75 - 0.5 * u); }
-    else if (k === "out") { buzz(8); sess.nextTick = sess.el + (0.3 + 0.7 * u); }
-    else sess.nextTick = sess.el + 0.2;
-  }
   if (sess.pt >= d) {
     sess.pt = 0; sess.phase++;
     if (sess.phase >= sess.p.phases.length) {
@@ -833,6 +858,7 @@ function encourage(text) {
 }
 $("endBtn").onclick = () => finishMoment();
 function finishMoment() {
+  if (CAN_VIBRATE) try { navigator.vibrate(0); } catch (e) {}
   if (flow === "breathe" && sess) { sess.done = true; toneUpdate(0, false); }
   if (flow === "colour") { saveArt(); }
   bell(523.25, 0.18); setTimeout(() => bell(392, 0.12), 900);
@@ -894,7 +920,9 @@ const COLOURS = [
   ["Matcha", "#a5b86a"], ["Moss", "#5f7d4e"], ["Sky", "#8fb8d6"], ["Indigo", "#2e4a7a"],
   ["Wisteria", "#a48ec6"], ["Plum", "#7a3f63"], ["Tea", "#8a6a4a"], ["Sumi ink", "#2b2433"], ["Washi", "#f4ead6"]
 ];
-const ART_PATTERNS = { lotus: "Lotus", waves: "Waves", hemp: "Hemp leaf", blank: "Blank paper" };
+const ART_PATTERNS = { lotus: "Lotus", waves: "Waves", hemp: "Hemp leaf", kikko: "Tortoiseshell", shippo: "Seven treasures", koi: "Koi pond", sakura: "Cherry branch", mountain: "Mountain and moon", cranes: "Paper cranes",
+  waratah: "Waratah", gum: "Gum leaves", wattle: "Wattle wreath", blank: "Blank paper" };
+const ART_GROUPS = [["Japanese", ["lotus", "waves", "hemp", "kikko", "shippo", "koi", "sakura", "mountain", "cranes"]], ["Australian", ["waratah", "gum", "wattle"]], ["Free", ["blank"]]];
 const SZ = 900;
 const paper = $("paper"), pctx = paper.getContext("2d");
 const fillC = document.createElement("canvas"); fillC.width = fillC.height = SZ; const fctx = fillC.getContext("2d", { willReadFrequently: true });
@@ -908,12 +936,37 @@ function buildPalette() {
     b.onclick = () => { state.colour = i; save(); buildPalette(); if (tool === "erase") setTool("brush"); };
     p.appendChild(b);
   });
+  if (!ART_PATTERNS[state.colourPattern]) state.colourPattern = "lotus";
   const pp = $("patternPick"); pp.innerHTML = "";
-  Object.entries(ART_PATTERNS).forEach(([k, name]) => {
-    const b = document.createElement("button"); b.className = "chip" + (state.colourPattern === k ? " on" : ""); b.textContent = name;
-    b.onclick = () => { if (k === state.colourPattern) return; saveArt(); state.colourPattern = k; save(); buildPalette(); loadPattern(); };
-    pp.appendChild(b);
+  const b = document.createElement("button"); b.className = "chip on"; b.innerHTML = `${ART_PATTERNS[state.colourPattern]} <span style="opacity:.7">&#9662;</span>`;
+  b.setAttribute("aria-label", "Choose a page"); b.onclick = openPages; pp.appendChild(b);
+}
+const thumbCache = {};
+function thumb(kind) {
+  if (thumbCache[kind]) return thumbCache[kind];
+  const big = document.createElement("canvas"); big.width = big.height = SZ; const bc = big.getContext("2d");
+  if (kind !== "blank") drawArt(bc, kind);
+  const t = document.createElement("canvas"); t.width = t.height = 180; const tc = t.getContext("2d");
+  tc.fillStyle = PAPER; tc.fillRect(0, 0, 180, 180);
+  let saved = null; try { saved = localStorage.getItem("moments-art-" + kind); } catch (e) {}
+  const finish = () => { tc.drawImage(big, 0, 0, 180, 180); };
+  if (saved) { const im = new Image(); im.onload = () => { tc.drawImage(im, 0, 0, 180, 180); finish(); }; im.src = saved; } else finish();
+  return (thumbCache[kind] = t);
+}
+function openPages() {
+  const body = $("pagesBody"); body.innerHTML = "";
+  ART_GROUPS.forEach(([title, kinds]) => {
+    const h = document.createElement("div"); h.className = "plant-group"; h.textContent = title; body.appendChild(h);
+    const grid = document.createElement("div"); grid.className = "page-grid";
+    kinds.forEach(k => {
+      const b = document.createElement("button"); b.className = "page-opt" + (k === state.colourPattern ? " on" : "");
+      b.appendChild(thumb(k)); const l = document.createElement("span"); l.textContent = ART_PATTERNS[k]; b.appendChild(l);
+      b.onclick = () => { $("pagesModal").classList.remove("show"); if (k === state.colourPattern) return; saveArt(); delete thumbCache[state.colourPattern]; state.colourPattern = k; save(); buildPalette(); loadPattern(); };
+      grid.appendChild(b);
+    });
+    body.appendChild(grid);
   });
+  $("pagesModal").classList.add("show");
 }
 function setTool(t) {
   tool = t; ["Fill", "Brush", "Erase"].forEach(n => $("tool" + n).classList.toggle("on", tool === n.toLowerCase()));
@@ -921,10 +974,16 @@ function setTool(t) {
 $("toolFill").onclick = () => setTool("fill"); $("toolBrush").onclick = () => setTool("brush"); $("toolErase").onclick = () => setTool("erase");
 
 function drawLineArt(kind) {
-  const c = lctx; c.clearRect(0, 0, SZ, SZ);
+  lctx.clearRect(0, 0, SZ, SZ);
+  if (kind === "blank") { mask = null; return; }
+  drawArt(lctx, kind);
+  const d = lctx.getImageData(0, 0, SZ, SZ).data;
+  mask = new Uint8Array(SZ * SZ);
+  for (let i = 0; i < SZ * SZ; i++) mask[i] = d[i * 4 + 3] > 90 ? 1 : 0;
+}
+function drawArt(c, kind) {
   c.strokeStyle = "#3a2f3a"; c.lineWidth = 4; c.lineJoin = "round"; c.lineCap = "round";
   const C = SZ / 2;
-  if (kind === "blank") { mask = null; return; }
   if (kind === "lotus") {
     const ring = (n, r0, r1, wid, off) => {
       for (let i = 0; i < n; i++) {
@@ -983,10 +1042,197 @@ function drawLineArt(kind) {
     c.restore();
     c.beginPath(); c.arc(C, C, 430, 0, 7); c.stroke();
   }
-  const d = lctx.getImageData(0, 0, SZ, SZ).data;
-  mask = new Uint8Array(SZ * SZ);
-  for (let i = 0; i < SZ * SZ; i++) mask[i] = d[i * 4 + 3] > 90 ? 1 : 0;
+  drawArtMore(c, kind);
 }
+/* ---- extra colouring pages ---- */
+function shape(c, pathFn) { // erase what's underneath, then outline: lets later shapes sit on top
+  c.save(); c.globalCompositeOperation = "destination-out"; c.beginPath(); pathFn(); c.fill(); c.restore();
+  c.beginPath(); pathFn(); c.stroke();
+}
+function petalPath(c, x0, y0, x1, y1, wid) {
+  const mx = (x0 + x1) / 2, my = (y0 + y1) / 2, dx = x1 - x0, dy = y1 - y0, l = Math.hypot(dx, dy) || 1, px = -dy / l, py = dx / l;
+  c.moveTo(x0, y0); c.quadraticCurveTo(mx + px * wid, my + py * wid, x1, y1); c.quadraticCurveTo(mx - px * wid, my - py * wid, x0, y0);
+}
+function blossom(c, x, y, r, rot) {
+  for (let i = 0; i < 5; i++) {
+    shape(c, () => {
+      const a = rot + i * Math.PI * 2 / 5, ca = Math.cos(a), sa = Math.sin(a);
+      const P = (u, v) => [x + ca * v - sa * u, y + sa * v + ca * u]; // u across, v outwards
+      const p0 = P(0, r * 0.15), p1 = P(-r * 0.62, r * 0.45), p2 = P(-r * 0.55, r * 1.02), p3 = P(-r * 0.16, r * 1.06), p4 = P(0, r * 0.9), p5 = P(r * 0.16, r * 1.06), p6 = P(r * 0.55, r * 1.02), p7 = P(r * 0.62, r * 0.45);
+      c.moveTo(p0[0], p0[1]); c.bezierCurveTo(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]); c.lineTo(p4[0], p4[1]); c.lineTo(p5[0], p5[1]); c.bezierCurveTo(p6[0], p6[1], p7[0], p7[1], p0[0], p0[1]);
+    });
+  }
+  shape(c, () => c.arc(x, y, r * 0.24, 0, 7));
+  for (let i = 0; i < 10; i++) { const a = rot + i * Math.PI / 5 + 0.3; c.beginPath(); c.moveTo(x + Math.cos(a) * r * 0.24, y + Math.sin(a) * r * 0.24); c.lineTo(x + Math.cos(a) * r * 0.48, y + Math.sin(a) * r * 0.48); c.stroke(); c.beginPath(); c.arc(x + Math.cos(a) * r * 0.53, y + Math.sin(a) * r * 0.53, 4, 0, 7); c.stroke(); }
+}
+function koi(c, x, y, ang, L) {
+  const W = L * 0.2;
+  c.save(); c.translate(x, y); c.rotate(ang);
+  // tail
+  shape(c, () => { c.moveTo(-L * 0.45, -W * 0.18); c.quadraticCurveTo(-L * 0.62, -W * 0.4, -L * 0.85, -W * 1.2); c.quadraticCurveTo(-L * 0.72, 0, -L * 0.85, W * 1.2); c.quadraticCurveTo(-L * 0.62, W * 0.4, -L * 0.45, W * 0.18); c.closePath(); });
+  for (const s of [-0.7, -0.25, 0.25, 0.7]) { c.beginPath(); c.moveTo(-L * 0.52, W * s * 0.2); c.lineTo(-L * 0.78, W * s * 1.1); c.stroke(); }
+  // pectoral fins
+  shape(c, () => c.ellipse(L * 0.18, -W * 1.05, L * 0.1, W * 0.35, -0.7, 0, 7));
+  shape(c, () => c.ellipse(L * 0.18, W * 1.05, L * 0.1, W * 0.35, 0.7, 0, 7));
+  // body
+  const body = () => { c.moveTo(L * 0.5, 0); c.bezierCurveTo(L * 0.5, -W * 0.95, L * 0.1, -W * 1.05, -L * 0.2, -W * 0.78); c.quadraticCurveTo(-L * 0.4, -W * 0.4, -L * 0.48, -W * 0.18); c.lineTo(-L * 0.48, W * 0.18); c.quadraticCurveTo(-L * 0.4, W * 0.4, -L * 0.2, W * 0.78); c.bezierCurveTo(L * 0.1, W * 1.05, L * 0.5, W * 0.95, L * 0.5, 0); c.closePath(); };
+  shape(c, body);
+  c.save(); c.beginPath(); body(); c.clip();
+  // markings
+  c.beginPath(); c.ellipse(L * 0.18, -W * 0.25, L * 0.14, W * 0.6, 0.3, 0, 7); c.stroke();
+  c.beginPath(); c.ellipse(-L * 0.18, W * 0.35, L * 0.12, W * 0.55, -0.4, 0, 7); c.stroke();
+  // head line
+  c.beginPath(); c.arc(L * 0.62, 0, L * 0.3, Math.PI * 0.72, Math.PI * 1.28); c.stroke();
+  c.restore();
+  c.beginPath(); c.arc(L * 0.4, -W * 0.38, 5, 0, 7); c.stroke();
+  c.restore();
+}
+function lilyPad(c, x, y, r, rot) {
+  shape(c, () => { c.moveTo(x, y); c.arc(x, y, r, rot + 0.3, rot + Math.PI * 2 - 0.05); c.closePath(); });
+  for (let i = 1; i < 6; i++) { const a = rot + 0.3 + i * (Math.PI * 2 - 0.35) / 6; c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(a) * r * 0.85, y + Math.sin(a) * r * 0.85); c.stroke(); }
+}
+function crane(c, x, y, s, flip) {
+  const P = (px, py) => [x + px * s * (flip ? -1 : 1), y + py * s];
+  const N = P(-0.15, 0), T = P(0.15, 0), B = P(0, 0.25), M = P(0, -0.1), L = P(-0.5, -0.8), R = P(0.55, -0.9), H = P(-0.62, -0.36), TT = P(0.62, -0.32);
+  const poly = pts => shape(c, () => { c.moveTo(pts[0][0], pts[0][1]); pts.slice(1).forEach(p => c.lineTo(p[0], p[1])); c.closePath(); });
+  poly([N, M, L]); poly([M, T, R]);
+  poly([N, P(-0.08, 0.1), H]); poly([H, P(-0.76, -0.27), P(-0.6, -0.27)]);
+  poly([T, P(0.08, 0.1), TT]);
+  poly([N, B, T, M]); c.beginPath(); c.moveTo(M[0], M[1]); c.lineTo(B[0], B[1]); c.stroke();
+}
+function cloud(c, x, y, w) {
+  shape(c, () => { const h = w * 0.22; c.moveTo(x - w / 2, y + h / 2); c.lineTo(x + w / 2, y + h / 2); c.arc(x + w / 2 - h / 2, y, h / 2, Math.PI / 2, -Math.PI / 2, true); c.lineTo(x - w * 0.05, y - h / 2); c.arc(x - w * 0.15, y - h * 0.5, h * 0.4, 0, Math.PI, true); c.lineTo(x - w / 2 + h / 2, y - h * 0.3); c.arc(x - w / 2 + h * 0.4, y + h * 0.1, h * 0.4, -Math.PI / 2, Math.PI / 2, true); c.closePath(); });
+  c.beginPath(); c.arc(x + w / 2 - w * 0.11, y, w * 0.05, 0, Math.PI * 1.5); c.stroke();
+}
+function gumLeaf(c, x, y, L, ang, bend) {
+  c.save(); c.translate(x, y); c.rotate(ang);
+  const W = L * 0.16, b = bend || 1;
+  shape(c, () => { c.moveTo(0, 0); c.bezierCurveTo(L * 0.3, -W, L * 0.7, -W * 0.6 + b * L * 0.05, L, b * L * 0.16); c.bezierCurveTo(L * 0.7, W * 0.9 + b * L * 0.06, L * 0.3, W * 1.1, 0, 0); c.closePath(); });
+  c.beginPath(); c.moveTo(L * 0.04, 0); c.quadraticCurveTo(L * 0.55, W * 0.2 + b * L * 0.04, L * 0.95, b * L * 0.15); c.stroke();
+  c.restore();
+}
+function gumnuts(c, x, y, r) {
+  [[-1.1, 0.3], [0, 0], [1.1, 0.35]].forEach(([dx, dy]) => {
+    const nx = x + dx * r * 1.1, ny = y + dy * r * 1.2;
+    c.beginPath(); c.moveTo(x, y - r * 1.6); c.lineTo(nx, ny - r * 0.9); c.stroke();
+    shape(c, () => { c.moveTo(nx - r * 0.75, ny - r * 0.55); c.quadraticCurveTo(nx - r * 0.8, ny + r * 0.9, nx, ny + r * 0.95); c.quadraticCurveTo(nx + r * 0.8, ny + r * 0.9, nx + r * 0.75, ny - r * 0.55); c.closePath(); });
+    shape(c, () => c.ellipse(nx, ny - r * 0.55, r * 0.75, r * 0.28, 0, 0, 7));
+    c.beginPath(); c.moveTo(nx - r * 0.3, ny - r * 0.55); c.lineTo(nx + r * 0.3, ny - r * 0.55); c.moveTo(nx, ny - r * 0.68); c.lineTo(nx, ny - r * 0.42); c.stroke();
+  });
+}
+function drawArtMore(c, kind) {
+  const C = SZ / 2, frameCircle = r => { c.beginPath(); c.arc(C, C, r, 0, 7); c.stroke(); }, frameRect = () => { c.save(); c.lineWidth = 6; c.strokeRect(14, 14, SZ - 28, SZ - 28); c.restore(); };
+  if (kind === "kikko") {
+    const a = 72, h = Math.sqrt(3) * a;
+    c.save(); c.beginPath(); c.arc(C, C, 430, 0, 7); c.clip();
+    for (let i = -1; i * 1.5 * a < SZ + a; i++) for (let j = -1; j * h < SZ + h; j++) {
+      const x = i * 1.5 * a, y = j * h + (i % 2 ? h / 2 : 0);
+      [1, 0.62].forEach(f => { c.beginPath(); for (let k = 0; k < 6; k++) { const an = k * Math.PI / 3; c.lineTo(x + Math.cos(an) * a * f, y + Math.sin(an) * a * f); } c.closePath(); c.stroke(); });
+      for (let k = 0; k < 6; k++) { const an = k * Math.PI / 3 + Math.PI / 6; c.beginPath(); c.ellipse(x + Math.cos(an) * a * 0.24, y + Math.sin(an) * a * 0.24, a * 0.16, a * 0.07, an, 0, 7); c.stroke(); }
+    }
+    c.restore(); frameCircle(430);
+  }
+  if (kind === "shippo") {
+    const R = 100, s = R * Math.SQRT2;
+    c.save(); c.beginPath(); c.rect(14, 14, SZ - 28, SZ - 28); c.clip();
+    for (let i = -1; i * s < SZ + s; i++) for (let j = -1; j * s < SZ + s; j++) { c.beginPath(); c.arc(i * s, j * s, R, 0, 7); c.stroke(); }
+    for (let i = -1; i * s < SZ + s; i++) for (let j = -1; j * s < SZ + s; j++) { const x = (i + 0.5) * s, y = (j + 0.5) * s; c.beginPath(); for (let k = 0; k < 4; k++) { const an = k * Math.PI / 2; c.moveTo(x, y); c.quadraticCurveTo(x + Math.cos(an + 0.5) * 26, y + Math.sin(an + 0.5) * 26, x + Math.cos(an) * 34, y + Math.sin(an) * 34); c.quadraticCurveTo(x + Math.cos(an - 0.5) * 26, y + Math.sin(an - 0.5) * 26, x, y); } c.stroke(); }
+    c.restore(); frameRect();
+  }
+  if (kind === "koi") {
+    frameCircle(432); frameCircle(412);
+    for (let k = 0; k < 3; k++) { c.beginPath(); c.arc(C, C, 90 + k * 40, 0.4 + k, 2.2 + k); c.stroke(); c.beginPath(); c.arc(C, C, 90 + k * 40, 3.6 + k, 5.2 + k); c.stroke(); }
+    lilyPad(c, C - 265, C - 215, 70, 0.4); lilyPad(c, C + 285, C + 190, 82, 2.6); lilyPad(c, C + 240, C - 260, 52, 4.2); lilyPad(c, C - 250, C + 270, 58, 5.4);
+    blossom(c, C + 310, C + 120, 40, 0.2);
+    koi(c, C - 20, C - 175, Math.PI + 0.25, 330);
+    koi(c, C + 20, C + 175, 0.25, 330);
+  }
+  if (kind === "sakura") {
+    frameRect();
+    shape(c, () => c.arc(C + 150, C - 120, 230, 0, 7));
+    shape(c, () => { c.moveTo(14, 640); c.bezierCurveTo(220, 600, 360, 520, 520, 430); c.bezierCurveTo(640, 360, 760, 330, 886, 300); c.lineTo(886, 330); c.bezierCurveTo(760, 360, 650, 400, 530, 470); c.bezierCurveTo(380, 560, 230, 640, 14, 690); c.closePath(); });
+    shape(c, () => { c.moveTo(300, 590); c.quadraticCurveTo(330, 470, 420, 380); c.lineTo(432, 392); c.quadraticCurveTo(350, 480, 322, 584); c.closePath(); });
+    shape(c, () => { c.moveTo(600, 410); c.quadraticCurveTo(640, 480, 700, 560); c.lineTo(688, 568); c.quadraticCurveTo(626, 490, 588, 420); c.closePath(); });
+    [[420, 370, 64, 0.2], [520, 330, 52, 1.1], [300, 520, 58, 0.6], [180, 600, 50, 2], [700, 575, 60, 0.9], [640, 300, 48, 2.4], [780, 250, 56, 0.3], [360, 660, 44, 1.5]].forEach(([x, y, r, a]) => blossom(c, x, y, r, a));
+    [[470, 450, 0.6], [760, 360, -0.4], [250, 640, 0.9]].forEach(([x, y, a]) => { shape(c, () => c.ellipse(x, y, 14, 24, a, 0, 7)); c.beginPath(); c.moveTo(x, y); c.lineTo(x - Math.sin(a) * 30, y + Math.cos(a) * 30); c.stroke(); });
+    [[150, 200, 0.5], [260, 120, 2.1], [560, 760, 1.2], [780, 720, 2.8], [120, 800, 0.2]].forEach(([x, y, a]) => shape(c, () => { c.ellipse(x, y, 22, 13, a, 0, 7); }));
+  }
+  if (kind === "mountain") {
+    frameRect();
+    shape(c, () => c.arc(640, 230, 120, 0, 7));
+    cloud(c, 300, 170, 300); cloud(c, 690, 320, 240);
+    const mtn = () => { c.moveTo(60, 640); c.lineTo(360, 300); c.quadraticCurveTo(450, 260, 540, 300); c.lineTo(850, 640); c.closePath(); };
+    shape(c, mtn);
+    c.beginPath(); c.moveTo(310, 357); c.lineTo(360, 400); c.lineTo(395, 360); c.lineTo(430, 410); c.lineTo(470, 365); c.lineTo(510, 415); c.lineTo(545, 370); c.lineTo(593, 360); c.stroke();
+    shape(c, () => { c.moveTo(14, 700); c.quadraticCurveTo(250, 600, 470, 680); c.quadraticCurveTo(700, 610, 886, 690); c.lineTo(886, 886); c.lineTo(14, 886); c.closePath(); });
+    // seigaiha sea band
+    c.save(); c.beginPath(); c.rect(14, 720, SZ - 28, 166); c.clip();
+    const R = 60;
+    for (let row = 0, y = 740; y < SZ + R; row++, y += R * 0.5) for (let x = -R + (row % 2 ? R : 0); x < SZ + R; x += R * 2) {
+      c.save(); c.globalCompositeOperation = "destination-out"; c.beginPath(); c.arc(x, y, R, Math.PI, 0); c.closePath(); c.fill(); c.restore();
+      [1, 0.6].forEach(f => { c.beginPath(); c.arc(x, y, R * f, Math.PI, 0); c.stroke(); });
+    }
+    c.restore();
+    c.beginPath(); c.moveTo(14, 720); c.lineTo(886, 720); c.stroke();
+    [[180, 450], [220, 480], [700, 470]].forEach(([x, y]) => { c.beginPath(); c.moveTo(x - 18, y - 8); c.quadraticCurveTo(x - 8, y - 12, x, y); c.quadraticCurveTo(x + 8, y - 12, x + 18, y - 8); c.stroke(); });
+  }
+  if (kind === "cranes") {
+    frameRect();
+    shape(c, () => c.arc(C, C, 250, 0, 7));
+    [[150, 250, 1.4], [520, 880, 1.6]].forEach(([y, w, k]) => { c.beginPath(); c.moveTo(14, y); c.bezierCurveTo(300, y - 60, 600, y + 60, 886, y - 20); c.stroke(); });
+    crane(c, C, C + 40, 300, false);
+    crane(c, 190, 640, 150, true);
+    crane(c, 720, 680, 130, false);
+    crane(c, 720, 170, 110, true);
+    crane(c, 150, 170, 90, false);
+  }
+  if (kind === "waratah") {
+    frameCircle(432);
+    for (let i = 0; i < 10; i++) { // serrated leaves
+      const a = i / 10 * Math.PI * 2 + Math.PI / 10, ca = Math.cos(a), sa = Math.sin(a), r0 = 250, r1 = 420, w = 52;
+      shape(c, () => {
+        const px = -sa, py = ca, pts = [];
+        for (let k = 0; k <= 10; k++) { const t = k / 10, rr = r0 + (r1 - r0) * t, ww = Math.sin(Math.PI * t) * w * (k % 2 ? 1.12 : 0.9); pts.push([C + ca * rr + px * ww, C + sa * rr + py * ww]); }
+        for (let k = 10; k >= 0; k--) { const t = k / 10, rr = r0 + (r1 - r0) * t, ww = Math.sin(Math.PI * t) * w * (k % 2 ? 1.12 : 0.9); pts.push([C + ca * rr - px * ww, C + sa * rr - py * ww]); }
+        c.moveTo(pts[0][0], pts[0][1]); pts.forEach(p => c.lineTo(p[0], p[1])); c.closePath();
+      });
+      c.beginPath(); c.moveTo(C + ca * 255, C + sa * 255); c.lineTo(C + ca * 405, C + sa * 405); c.stroke();
+    }
+    for (let i = 0; i < 16; i++) { const a = i / 16 * Math.PI * 2; shape(c, () => petalPath(c, C + Math.cos(a) * 140, C + Math.sin(a) * 140, C + Math.cos(a) * 300, C + Math.sin(a) * 300, 40)); }
+    shape(c, () => c.arc(C, C, 150, 0, 7));
+    for (let ring = 0; ring < 4; ring++) { const rr = 25 + ring * 32, n = Math.max(1, Math.round(rr * 2 * Math.PI / 34)); for (let k = 0; k < n; k++) { const a = k / n * Math.PI * 2 + ring * 0.3; c.beginPath(); c.arc(C + Math.cos(a) * rr, C + Math.sin(a) * rr, 13, 0, 7); c.stroke(); } }
+    c.beginPath(); c.arc(C, C, 12, 0, 7); c.stroke();
+  }
+  if (kind === "gum") {
+    frameCircle(432);
+    c.save(); c.lineWidth = 8;
+    c.beginPath(); c.moveTo(120, 220); c.bezierCurveTo(300, 300, 450, 380, 780, 640); c.stroke();
+    c.restore();
+    const along = t => { const u = 1 - t; return [u * u * u * 120 + 3 * u * u * t * 300 + 3 * u * t * t * 450 + t * t * t * 780, u * u * u * 220 + 3 * u * u * t * 300 + 3 * u * t * t * 380 + t * t * t * 640]; };
+    [[0.08, 1.9, 190, 1], [0.16, 0.9, 210, -1], [0.26, 2.0, 230, 1], [0.34, 1.0, 220, -1], [0.44, 2.1, 240, 1], [0.52, 0.8, 230, -1], [0.62, 2.0, 220, 1], [0.7, 0.9, 200, -1], [0.8, 2.1, 190, 1], [0.9, 1.1, 160, -1]].forEach(([t, a, L, b]) => { const [x, y] = along(t); gumLeaf(c, x, y, L, a, b); });
+    [[0.3, 30], [0.58, 34]].forEach(([t, r]) => { const [x, y] = along(t); gumnuts(c, x + 10, y + r * 1.6, r); });
+    { const [x, y] = along(0.76); // gum blossom: a cap of fluffy stamens
+      c.beginPath(); c.moveTo(x, y); c.lineTo(x + 20, y - 60); c.stroke();
+      const fx = x + 20, fy = y - 70;
+      for (let k = 0; k < 15; k++) { const an = Math.PI * (1.05 + k / 14 * 0.9); c.beginPath(); c.moveTo(fx, fy); c.lineTo(fx + Math.cos(an) * 70, fy + Math.sin(an) * 70); c.stroke(); c.beginPath(); c.arc(fx + Math.cos(an) * 76, fy + Math.sin(an) * 76, 6, 0, 7); c.stroke(); }
+      shape(c, () => { c.moveTo(fx - 26, fy); c.quadraticCurveTo(fx - 24, fy + 40, fx, fy + 42); c.quadraticCurveTo(fx + 24, fy + 40, fx + 26, fy); c.closePath(); }); }
+  }
+  if (kind === "wattle") {
+    frameCircle(432);
+    for (let i = 0; i < 30; i++) {
+      const a = i / 30 * Math.PI * 2, out = i % 2 ? 1 : -1, r = 300, x = C + Math.cos(a) * r, y = C + Math.sin(a) * r;
+      const la = a + Math.PI / 2 + out * 0.7;
+      shape(c, () => petalPath(c, x, y, x + Math.cos(la) * 95, y + Math.sin(la) * 95, 14));
+    }
+    c.beginPath(); c.arc(C, C, 300, 0, 7); c.stroke();
+    for (let i = 0; i < 15; i++) { const a = i / 15 * Math.PI * 2 + 0.1; [[0, 330, 26], [0.1, 352, 20], [-0.08, 360, 18], [0.05, 270, 18]].forEach(([da, r, s]) => shape(c, () => c.arc(C + Math.cos(a + da) * r, C + Math.sin(a + da) * r, s, 0, 7))); }
+    // flannel flower centre
+    for (let i = 0; i < 10; i++) { const a = i / 10 * Math.PI * 2; shape(c, () => petalPath(c, C + Math.cos(a) * 40, C + Math.sin(a) * 40, C + Math.cos(a) * 190, C + Math.sin(a) * 190, 36)); c.beginPath(); c.arc(C + Math.cos(a) * 160, C + Math.sin(a) * 160, 12, 0, 7); c.stroke(); }
+    shape(c, () => c.arc(C, C, 52, 0, 7));
+    for (let k = 0; k < 10; k++) { const a = k * 0.63; c.beginPath(); c.arc(C + Math.cos(a) * 28, C + Math.sin(a) * 28, 7, 0, 7); c.stroke(); }
+  }
+}
+
 function artKey() { return "moments-art-" + state.colourPattern; }
 function loadPattern() {
   drawLineArt(state.colourPattern);
@@ -1119,6 +1365,12 @@ document.querySelectorAll("[data-set]").forEach(s => s.onclick = () => {
   const k = s.dataset.set; state[k] = !state[k]; save(); syncSwitches();
   if (k === "sound") { audioInit(); setSound(state.sound); }
 });
+$("hapticTest").onclick = () => {
+  if (CAN_VIBRATE) { let ok = false; try { ok = navigator.vibrate(phasePattern("in", 4)); } catch (e) {}
+    $("hapticNote").textContent = ok ? "You should feel a breath-in pattern now. If you feel nothing, check your phone's vibration settings (Settings, Sound and vibration, Vibration intensity) and that the phone isn't in power-saving mode."
+      : "Your browser refused to vibrate. Try opening Moments from its own website rather than inside another app."; }
+  else { hapLabel.click(); }
+};
 $("soundBtn").onclick = () => { state.sound = !state.sound; save(); audioInit(); setSound(state.sound); };
 
 /* ============ Welcome ============ */
