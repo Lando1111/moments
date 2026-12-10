@@ -92,7 +92,13 @@ p.lead{color:var(--muted);margin:0 0 22px;font-size:16px;line-height:1.5;max-wid
 /* colour */
 #colour{justify-content:flex-start;padding-top:calc(env(safe-area-inset-top) + 64px);padding-bottom:calc(env(safe-area-inset-bottom) + 56px);gap:10px;background:rgba(24,20,38,.5)}
 #colour .ctop{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap;max-width:620px}
-#paperWrap{flex:1;min-height:0;width:100%;display:flex;align-items:center;justify-content:center}
+#paperWrap{flex:1;min-height:0;width:100%;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden;touch-action:none}
+#paper{transform-origin:50% 50%;will-change:transform}
+.zoombar{position:absolute;right:10px;top:8px;display:flex;flex-direction:column;gap:6px;z-index:2}
+.zoombar .tool{min-width:40px;height:40px;padding:0;justify-content:center;background:rgba(30,26,48,.7)}
+.zoombar .tool.on{background:var(--washi);color:var(--ink)}
+#zoomPct{font-size:11.5px;color:var(--muted);text-align:center;text-shadow:0 1px 6px rgba(0,0,0,.6)}
+.tool:disabled{opacity:.4;cursor:default}
 #paper{background:var(--washi);border-radius:14px;box-shadow:0 18px 40px rgba(0,0,0,.4);touch-action:none;display:block}
 .tools{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap}
 .tool{min-width:44px;height:44px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:rgba(30,26,48,.55);color:var(--text);cursor:pointer;font:500 14px var(--sans);display:flex;align-items:center;gap:6px}
@@ -230,7 +236,15 @@ input[type=range]{width:96px;accent-color:var(--washi)}
 <!-- COLOUR -->
 <section class="screen" id="colour">
   <div class="ctop" id="patternPick"></div>
-  <div id="paperWrap"><canvas id="paper" width="900" height="900"></canvas></div>
+  <div id="paperWrap"><canvas id="paper" width="900" height="900"></canvas>
+    <div class="zoombar">
+      <button class="tool" id="zoomIn" aria-label="Zoom in"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button class="tool" id="zoomOut" aria-label="Zoom out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
+      <button class="tool" id="zoomFit" aria-label="Fit page to screen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+      <button class="tool" id="toolMove" aria-label="Move the page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></svg></button>
+      <div id="zoomPct">100%</div>
+    </div>
+  </div>
   <div class="palette" id="palette"></div>
   <div class="tools">
     <button class="tool on" id="toolFill" aria-label="Fill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 12l7-7 7 7-7 7z"/><path d="M19 15c1 1.5 2 2.7 2 3.8A2 2 0 0117 19c0-1.1 1-2.3 2-4z" fill="currentColor"/></svg>Fill</button>
@@ -238,6 +252,7 @@ input[type=range]{width:96px;accent-color:var(--washi)}
     <button class="tool" id="toolErase" aria-label="Eraser"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 16l9-9 6 6-6 6H8z"/><path d="M9 20h11"/></svg></button>
     <input type="range" id="brushSize" min="6" max="70" value="24" aria-label="Brush size">
     <button class="tool" id="undoBtn" aria-label="Undo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7H4v5"/><path d="M4 12a8 8 0 1 0 3-6.2L4 7"/></svg></button>
+    <button class="tool" id="redoBtn" aria-label="Redo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 7h5v5"/><path d="M20 12a8 8 0 1 1-3-6.2L20 7"/></svg></button>
     <button class="tool" id="saveBtn" aria-label="Save picture"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5"/><path d="M5 20h14"/></svg></button>
     <button class="tool" id="clearBtn">Clear</button>
     <button class="tool on" id="finishColour" style="font-weight:600">Finish</button>
@@ -969,8 +984,9 @@ function openPages() {
   $("pagesModal").classList.add("show");
 }
 function setTool(t) {
-  tool = t; ["Fill", "Brush", "Erase"].forEach(n => $("tool" + n).classList.toggle("on", tool === n.toLowerCase()));
+  tool = t; ["Fill", "Brush", "Erase", "Move"].forEach(n => $("tool" + n).classList.toggle("on", tool === n.toLowerCase()));
 }
+$("toolMove").onclick = () => setTool(tool === "move" ? "fill" : "move");
 $("toolFill").onclick = () => setTool("fill"); $("toolBrush").onclick = () => setTool("brush"); $("toolErase").onclick = () => setTool("erase");
 
 function drawLineArt(kind) {
@@ -1237,7 +1253,7 @@ function artKey() { return "moments-art-" + state.colourPattern; }
 function loadPattern() {
   drawLineArt(state.colourPattern);
   fctx.fillStyle = PAPER; fctx.fillRect(0, 0, SZ, SZ);
-  undoStack = [];
+  undoStack = []; redoStack = []; updateUndoUI(); resetView();
   let data = null; try { data = localStorage.getItem(artKey()); } catch (e) {}
   if (data) { const im = new Image(); im.onload = () => { fctx.drawImage(im, 0, 0); render(); }; im.src = data; }
   render();
@@ -1247,8 +1263,17 @@ function render() {
   pctx.clearRect(0, 0, SZ, SZ);
   pctx.drawImage(fillC, 0, 0); pctx.drawImage(lineC, 0, 0);
 }
-function pushUndo() { undoStack.push(fctx.getImageData(0, 0, SZ, SZ)); if (undoStack.length > 8) undoStack.shift(); }
-$("undoBtn").onclick = () => { const u = undoStack.pop(); if (u) { fctx.putImageData(u, 0, 0); render(); saveArt(); } };
+let redoStack = [];
+function updateUndoUI() { $("undoBtn").disabled = !undoStack.length; $("redoBtn").disabled = !redoStack.length; }
+function pushUndo() { undoStack.push(fctx.getImageData(0, 0, SZ, SZ)); if (undoStack.length > 12) undoStack.shift(); redoStack = []; updateUndoUI(); }
+function undo() { const u = undoStack.pop(); if (!u) return; redoStack.push(fctx.getImageData(0, 0, SZ, SZ)); fctx.putImageData(u, 0, 0); render(); saveArt(); updateUndoUI(); }
+function redo() { const r = redoStack.pop(); if (!r) return; undoStack.push(fctx.getImageData(0, 0, SZ, SZ)); fctx.putImageData(r, 0, 0); render(); saveArt(); updateUndoUI(); }
+$("undoBtn").onclick = undo; $("redoBtn").onclick = redo;
+window.addEventListener("keydown", e => {
+  if (current !== "colour" || !(e.ctrlKey || e.metaKey)) return;
+  const k = e.key.toLowerCase();
+  if (k === "z" && !e.shiftKey) { e.preventDefault(); undo(); } else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); redo(); }
+});
 $("clearBtn").onclick = () => { pushUndo(); fctx.fillStyle = PAPER; fctx.fillRect(0, 0, SZ, SZ); render(); saveArt(); };
 $("saveBtn").onclick = () => {
   const out = document.createElement("canvas"); out.width = out.height = SZ; const o = out.getContext("2d");
@@ -1314,26 +1339,81 @@ function stroke(a, b) {
   fctx.save();
   if (tool === "erase") { fctx.strokeStyle = PAPER; } else { fctx.strokeStyle = COLOURS[state.colour][1]; }
   fctx.globalAlpha = tool === "erase" ? 1 : 0.92;
-  fctx.lineWidth = +$("brushSize").value * (SZ / 600); fctx.lineCap = "round"; fctx.lineJoin = "round";
+  fctx.lineWidth = +$("brushSize").value * (SZ / 600) / view.z; fctx.lineCap = "round"; fctx.lineJoin = "round";
   fctx.beginPath(); fctx.moveTo(a[0], a[1]); fctx.lineTo(b[0], b[1]); fctx.stroke();
   fctx.restore();
 }
-paper.addEventListener("pointerdown", e => {
+/* zoom and pan: pinch with two fingers, scroll wheel, or the buttons. One finger draws; the Move tool (or touching outside the page) pans. */
+const wrapEl = $("paperWrap"), ZMAX = 6;
+let view = { z: 1, x: 0, y: 0 }, pointers = new Map(), gesture = null, pending = null, multi = false;
+function applyView() {
+  const s = paper.offsetWidth, lim = s * view.z / 2;
+  if (view.z <= 1.001) { view.z = 1; view.x = 0; view.y = 0; }
+  view.x = Math.max(-lim, Math.min(lim, view.x)); view.y = Math.max(-lim, Math.min(lim, view.y));
+  paper.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.z})`;
+  $("zoomPct").textContent = Math.round(view.z * 100) + "%";
+  $("zoomOut").disabled = view.z <= 1; $("zoomIn").disabled = view.z >= ZMAX;
+}
+function resetView() { view = { z: 1, x: 0, y: 0 }; applyView(); }
+function layoutCentre() { const wr = wrapEl.getBoundingClientRect(); return [wr.left + paper.offsetLeft + paper.offsetWidth / 2, wr.top + paper.offsetTop + paper.offsetHeight / 2]; }
+function zoomAt(sx, sy, nz) {
+  nz = Math.max(1, Math.min(ZMAX, nz));
+  const [cxl, cyl] = layoutCentre(), qx = (sx - cxl - view.x) / view.z, qy = (sy - cyl - view.y) / view.z;
+  view.z = nz; view.x = sx - cxl - qx * nz; view.y = sy - cyl - qy * nz; applyView();
+}
+function wrapCentre() { const r = wrapEl.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }
+$("zoomIn").onclick = () => { const [x, y] = wrapCentre(); zoomAt(x, y, view.z * 1.5); };
+$("zoomOut").onclick = () => { const [x, y] = wrapCentre(); zoomAt(x, y, view.z / 1.5); };
+$("zoomFit").onclick = resetView;
+wrapEl.addEventListener("wheel", e => { if (current !== "colour") return; e.preventDefault(); zoomAt(e.clientX, e.clientY, view.z * Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+function cancelStroke() { if (!drawing) return; drawing = false; const u = undoStack.pop(); if (u) { fctx.putImageData(u, 0, 0); render(); } updateUndoUI(); }
+function twoPts() { const p = [...pointers.values()]; return [p[0], p[1]]; }
+wrapEl.addEventListener("pointerdown", e => {
+  if (e.target.closest(".zoombar")) return;
   e.preventDefault(); audioInit();
-  const pt = paperPt(e);
-  if (tool === "fill") { if (floodFill(pt[0], pt[1], COLOURS[state.colour][1])) { render(); chime(); saveArt(); } return; }
-  paper.setPointerCapture(e.pointerId);
+  try { wrapEl.setPointerCapture(e.pointerId); } catch (err) {}
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pointers.size === 2) { // start a pinch
+    cancelStroke(); pending = null; multi = true;
+    const [a, b] = twoPts(), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, [cxl, cyl] = layoutCentre();
+    gesture = { type: "pinch", d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, z0: view.z, qx: (mx - cxl - view.x) / view.z, qy: (my - cyl - view.y) / view.z };
+    return;
+  }
+  if (pointers.size > 2) return;
+  const pt = paperPt(e), outside = pt[0] < 0 || pt[1] < 0 || pt[0] > SZ || pt[1] > SZ;
+  if (tool === "move" || outside) { gesture = { type: "pan", sx: e.clientX, sy: e.clientY, x0: view.x, y0: view.y }; return; }
+  if (tool === "fill") { pending = { pt, sx: e.clientX, sy: e.clientY }; return; }
   pushUndo(); drawing = true; lastPt = pt; stroke(pt, [pt[0] + 0.1, pt[1] + 0.1]); render();
 });
-paper.addEventListener("pointermove", e => {
-  if (!drawing) return; const pt = paperPt(e); stroke(lastPt, pt); lastPt = pt; render();
+wrapEl.addEventListener("pointermove", e => {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (gesture && gesture.type === "pinch" && pointers.size >= 2) {
+    const [a, b] = twoPts(), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, [cxl, cyl] = layoutCentre();
+    const nz = Math.max(1, Math.min(ZMAX, gesture.z0 * Math.hypot(a.x - b.x, a.y - b.y) / gesture.d0));
+    view.z = nz; view.x = mx - cxl - gesture.qx * nz; view.y = my - cyl - gesture.qy * nz; applyView(); return;
+  }
+  if (gesture && gesture.type === "pan") { view.x = gesture.x0 + e.clientX - gesture.sx; view.y = gesture.y0 + e.clientY - gesture.sy; applyView(); return; }
+  if (drawing) { const pt = paperPt(e); stroke(lastPt, pt); lastPt = pt; render(); return; }
+  if (pending && Math.hypot(e.clientX - pending.sx, e.clientY - pending.sy) > 12) pending = null;
 });
-const endStroke = () => { if (drawing) { drawing = false; saveArt(); } };
-paper.addEventListener("pointerup", endStroke); paper.addEventListener("pointercancel", endStroke);
+function pointerEnd(e) {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.delete(e.pointerId);
+  if (pending && !multi && pointers.size === 0) {
+    if (floodFill(pending.pt[0], pending.pt[1], COLOURS[state.colour][1])) { render(); chime(); saveArt(); updateUndoUI(); }
+  }
+  pending = null;
+  if (drawing) { drawing = false; saveArt(); }
+  if (pointers.size < 2 && gesture && gesture.type === "pinch") gesture = null;
+  if (pointers.size === 0) { gesture = null; multi = false; }
+}
+wrapEl.addEventListener("pointerup", pointerEnd); wrapEl.addEventListener("pointercancel", pointerEnd);
 function layoutPaper() {
   const wrap = $("paperWrap"), r = wrap.getBoundingClientRect();
   const s = Math.max(200, Math.min(r.width - 16, r.height - 8, 720));
   paper.style.width = paper.style.height = s + "px";
+  applyView();
 }
 $("goColour").onclick = () => { audioInit(); flow = "colour"; openCheck("before"); };
 let colourEncT = null;
