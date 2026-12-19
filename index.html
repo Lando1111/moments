@@ -1651,14 +1651,10 @@ function drawTreePlant(type, x, y, u, g, wild, sh, rng, sway, shade) {
   }
   branch(x, y, len0, -Math.PI / 2 + (rng() - 0.5) * 0.2, depth, u * 0.035 * (0.4 + g));
   const lr = u * 0.055 * (0.5 + g * 0.7) * (1 + sh * 0.08);
+  // wild shoots first, so they grow out from behind the crown and stay joined to it
+  const leafCols = cols.map(shade);
+  for (const [tx, ty, ang, a, b, c, d] of tips) wildShoot(tx, ty, ang, a, b, c, d, wild, u, trunk, leafCols, lr, false);
   for (const [tx, ty, ang, a, b, c, d] of tips) {
-    // wild shoot
-    if (a < wild * 0.85) {
-      const L = u * 0.16 * wild * (0.6 + b * 0.6), an = ang + (c - 0.5) * 0.8, ex = tx + Math.cos(an) * L, ey = ty + Math.sin(an) * L;
-      cx.strokeStyle = trunk; cx.lineWidth = 1; cx.beginPath(); cx.moveTo(tx, ty); cx.lineTo(ex, ey); cx.stroke();
-      cx.fillStyle = shade(cols[Math.floor(d * 5)]); cx.beginPath(); cx.arc(ex, ey, lr * 0.55, 0, 7); cx.fill();
-      cx.beginPath(); cx.arc((tx + ex) / 2, (ty + ey) / 2, lr * 0.4, 0, 7); cx.fill();
-    }
     const n = 3 + sh;
     for (let i = 0; i < n; i++) {
       const aa = i / n * Math.PI * 2 + a * 3, rr = lr * (0.55 + 0.25 * Math.sin(i * 2.3 + b * 6));
@@ -1697,7 +1693,19 @@ function drawAzalea(x, y, u, g, wild, sh, rng, sway, shade, T) {
   // wild shoots behind
   const shoots = Math.round(wild * 14);
   cx.strokeStyle = shade("#4a6a3e"); cx.lineWidth = 1.3;
-  for (let i = 0; i < 14; i++) { const a = -Math.PI * (0.1 + rng() * 0.8), l = rng(); if (i >= shoots) continue; const sx = x + Math.cos(a) * w * 0.8, sy = y - h * 0.5 + Math.sin(a) * h * 0.8; const ex = sx + Math.cos(a) * w * 0.5 * (0.5 + l), ey = sy + Math.sin(a) * h * 0.6 * (0.5 + l); cx.beginPath(); cx.moveTo(sx, sy); cx.lineTo(ex, ey); cx.stroke(); cx.fillStyle = shade("#5c8048"); cx.beginPath(); cx.ellipse(ex, ey, 4, 2, a, 0, 7); cx.fill(); }
+  for (let i = 0; i < 14; i++) {
+    const a = -Math.PI * (0.1 + rng() * 0.8), l = rng(); if (i >= shoots) continue;
+    // start inside the dome (drawn next) so every shoot grows out of the bush
+    const cxd = Math.cos(a) * w, cyd = Math.sin(a) * h * 0.62, out = 1.1 + 0.32 * (0.5 + l);
+    const sx = x + cxd * 0.7, sy = y - h * 0.45 + cyd * 0.7, ex = x + cxd * out, ey = y - h * 0.45 + cyd * out;
+    const lw = Math.max(1.4, w * 0.035), ll = Math.max(4, w * 0.11);
+    cx.lineWidth = lw; cx.beginPath(); cx.moveTo(sx, sy); cx.quadraticCurveTo((sx + ex) / 2 + Math.sin(a) * ll * 0.4, (sy + ey) / 2 - Math.cos(a) * ll * 0.4, ex, ey); cx.stroke();
+    cx.fillStyle = shade("#5c8048");
+    for (const [t, sd] of [[0.62, 1], [0.8, -1], [1, 0]]) { // leaves joined to the shoot
+      const px = sx + (ex - sx) * t, py = sy + (ey - sy) * t, th = a + sd * 0.7, L = ll * (sd ? 0.8 : 1);
+      cx.beginPath(); cx.ellipse(px + Math.cos(th) * L * 0.5, py + Math.sin(th) * L * 0.5, L * 0.5, L * 0.2, th, 0, 7); cx.fill();
+    }
+  }
   // dome
   cx.fillStyle = shade("#3e5f38"); cx.beginPath(); cx.ellipse(x, y - h * 0.45, w, h * 0.62, 0, Math.PI, 0); cx.lineTo(x + w, y); cx.lineTo(x - w, y); cx.closePath(); cx.fill();
   // texture
@@ -1767,17 +1775,41 @@ function branchTree(x, y, u, g, sway, rng, trunkCol, lenF, depthAdd) {
   br(x, y, len0, -Math.PI / 2 + (rng() - 0.5) * 0.25, depth, u * 0.032 * (0.4 + g));
   return tips;
 }
-function wildShoot(tx, ty, ang, a, b, c, wild, u, col, tipCol, r) {
+// A wild shoot that needs trimming: a tapered stem that grows from a branch tip out past the crown,
+// with its leaves joined along it. Draw these before the crown so each one emerges from the foliage.
+function wildShoot(tx, ty, ang, a, b, c, d, wild, u, stemCol, leafCols, lr, narrow) {
   if (a >= wild * 0.85) return;
-  const L = u * 0.15 * wild * (0.6 + b * 0.6), an = ang + (c - 0.5) * 0.8, ex = tx + Math.cos(an) * L, ey = ty + Math.sin(an) * L;
-  cx.strokeStyle = col; cx.lineWidth = 1; cx.beginPath(); cx.moveTo(tx, ty); cx.lineTo(ex, ey); cx.stroke();
-  cx.fillStyle = tipCol; cx.beginPath(); cx.arc(ex, ey, r, 0, 7); cx.fill();
+  const L = lr * 1.1 + u * 0.13 * wild * (0.6 + b * 0.6), an = ang + (c - 0.5) * 0.8;
+  const bend = (d - 0.5) * 0.5, N = 6, pts = [];
+  for (let i = 0; i <= N; i++) { // points along the stem, curving gently towards its outer end
+    const t = i / N, off = L * 0.32 * t * t * bend;
+    pts.push([tx + Math.cos(an) * L * t - Math.sin(an) * off, ty + Math.sin(an) * L * t + Math.cos(an) * off]);
+  }
+  const w0 = Math.max(1.6, u * 0.014);
+  cx.strokeStyle = stemCol; cx.lineCap = "round";
+  for (let i = 0; i < N; i++) { cx.lineWidth = Math.max(1, w0 * (1 - i / N * 0.55)); cx.beginPath(); cx.moveTo(pts[i][0], pts[i][1]); cx.lineTo(pts[i + 1][0], pts[i + 1][1]); cx.stroke(); }
+  const leaf = (i, side, len, wid, col) => { // a leaf whose base sits on the stem
+    const [px, py] = pts[i], [qx, qy] = pts[Math.min(N, i + 1)], th = Math.atan2(qy - py, qx - px) + side * (narrow ? 0.5 : 0.75);
+    cx.fillStyle = col; cx.beginPath(); cx.ellipse(px + Math.cos(th) * len * 0.5, py + Math.sin(th) * len * 0.5, len * 0.5, wid, th, 0, 7); cx.fill();
+  };
+  const k = Math.floor(d * leafCols.length), col = i => leafCols[(k + i) % leafCols.length];
+  if (narrow) {
+    leaf(3, 1, lr * 0.9, lr * 0.16, col(0)); leaf(4, -1, lr * 0.9, lr * 0.16, col(1));
+    const [ex, ey] = pts[N], [px, py] = pts[N - 1], th = Math.atan2(ey - py, ex - px);
+    for (let j = -1; j <= 1; j++) { const t2 = th + j * 0.55; cx.fillStyle = col(j + 2); cx.beginPath(); cx.ellipse(ex + Math.cos(t2) * lr * 0.45, ey + Math.sin(t2) * lr * 0.45, lr * 0.45, lr * 0.14, t2, 0, 7); cx.fill(); }
+  } else {
+    leaf(3, 1, lr * 0.7, lr * 0.28, col(0)); leaf(4, -1, lr * 0.7, lr * 0.28, col(1));
+    const [ex, ey] = pts[N];
+    cx.fillStyle = col(2); cx.beginPath(); cx.arc(ex, ey, lr * 0.42, 0, 7); cx.fill();
+    cx.fillStyle = col(3); cx.beginPath(); cx.arc(pts[N - 1][0], pts[N - 1][1], lr * 0.3, 0, 7); cx.fill();
+  }
 }
 function drawWattle(x, y, u, g, wild, sh, rng, sway, shade) {
   const trunk = shade("#4b3b33"), tips = branchTree(x, y, u, g, sway, rng, trunk, 1, 0);
   const lr = u * 0.05 * (0.5 + g * 0.7);
+  const shootCols = ["#7f9466", "#6c8457", "#8fa474"].map(shade);
+  for (const [tx, ty, ang, a, b, c, d] of tips) wildShoot(tx, ty, ang, a, b, c, d, wild, u, trunk, shootCols, lr, true);
   for (const [tx, ty, ang, a, b, c, d] of tips) {
-    wildShoot(tx, ty, ang, a, b, c, wild, u, trunk, shade("#7f9466"), lr * 0.5);
     for (let i = 0; i < 4; i++) { const aa = i * 1.7 + a * 6; cx.fillStyle = shade(i % 2 ? "#7f9466" : "#6c8457"); cx.beginPath(); cx.ellipse(tx + Math.cos(aa) * lr * 0.7, ty + Math.sin(aa) * lr * 0.5, lr * 0.75, lr * 0.32, aa, 0, 7); cx.fill(); }
     if (g > 0.45) { // golden puffballs
       const n = 4 + sh * 2;
@@ -1788,8 +1820,9 @@ function drawWattle(x, y, u, g, wild, sh, rng, sway, shade) {
 function drawBottlebrush(x, y, u, g, wild, sh, rng, sway, shade) {
   const trunk = shade("#5a463d"), tips = branchTree(x, y, u, g, sway, rng, trunk, 0.95, 0);
   const lr = u * 0.05 * (0.5 + g * 0.7);
+  const shootCols = ["#5f7d4a", "#6e8c55", "#55703f"].map(shade);
+  for (const [tx, ty, ang, a, b, c, d] of tips) wildShoot(tx, ty, ang, a, b, c, d, wild, u, trunk, shootCols, lr, true);
   for (const [tx, ty, ang, a, b, c, d] of tips) {
-    wildShoot(tx, ty, ang, a, b, c, wild, u, trunk, shade("#5f7d4a"), lr * 0.45);
     cx.strokeStyle = shade("#5f7d4a"); cx.lineWidth = 1.4;
     for (let i = 0; i < 6; i++) { const aa = ang + (i - 2.5) * 0.45; cx.beginPath(); cx.moveTo(tx, ty); cx.lineTo(tx + Math.cos(aa) * lr * 1.2, ty + Math.sin(aa) * lr * 1.2); cx.stroke(); }
     if (g > 0.45 && d < 0.6 + sh * 0.13) { // red brush flower hanging below the tip
@@ -1815,7 +1848,10 @@ function drawLillyPilly(x, y, u, g, wild, sh, rng, sway, shade) {
     const bumps = 22;
     for (let k = 0; k < bumps; k++) { // pink new growth when wild
       const a = rng() * 6.28, l = rng();
-      if (k < Math.round(wild * bumps)) { cx.fillStyle = shade(l > 0.5 ? "#d65a7a" : "#b84868"); cx.beginPath(); cx.ellipse(bx + Math.cos(a) * r * (1 + 0.35 * wild), by + Math.sin(a) * r * (0.9 + 0.3 * wild), r * 0.16, r * 0.1, a, 0, 7); cx.fill(); }
+      if (k < Math.round(wild * bumps)) { // tufts that grow out from the ball's edge (its base is hidden behind the ball)
+        const rr = r * (0.88 + 0.16 * wild), len = r * (0.18 + 0.1 * wild);
+        cx.fillStyle = shade(l > 0.5 ? "#d65a7a" : "#b84868"); cx.beginPath(); cx.ellipse(bx + Math.cos(a) * rr, by + Math.sin(a) * rr, len, r * 0.09, a, 0, 7); cx.fill();
+      }
     }
     cx.fillStyle = shade("#2f5a36"); cx.beginPath(); cx.arc(bx, by, r, 0, 7); cx.fill();
     cx.fillStyle = shade("#3f7444"); cx.beginPath(); cx.arc(bx - r * 0.15, by - r * 0.18, r * 0.78, 0, 7); cx.fill();
@@ -1863,16 +1899,24 @@ function drawKangarooPaw(x, y, u, g, wild, sh, rng, sway, shade) {
 }
 function drawTreeFern(x, y, u, g, wild, sh, rng, sway, shade) {
   const th = u * (0.04 + 0.32 * Math.max(0, g - 0.2)), tw = u * 0.045;
-  cx.fillStyle = shade("#4a3a2e"); cx.fillRect(x - tw / 2, y - th, tw, th);
-  cx.strokeStyle = shade("#3a2d24"); cx.lineWidth = 1;
-  for (let yy = y - 4; yy > y - th; yy -= 5) { cx.beginPath(); cx.moveTo(x - tw / 2, yy); cx.lineTo(x + tw / 2, yy - 2); cx.stroke(); }
+  const trunk = () => {
+    cx.fillStyle = shade("#4a3a2e"); cx.fillRect(x - tw / 2, y - th, tw, th);
+    cx.strokeStyle = shade("#3a2d24"); cx.lineWidth = 1;
+    for (let yy = y - 4; yy > y - th; yy -= 5) { cx.beginPath(); cx.moveTo(x - tw / 2, yy); cx.lineTo(x + tw / 2, yy - 2); cx.stroke(); }
+  };
   const topY = y - th, fronds = 6 + Math.round(g * 6) + Math.round(wild * 3), L = u * (0.16 + 0.3 * g);
+  const deadN = Math.round(wild * 3);
+  trunk();
   for (let i = 0; i < fronds; i++) {
-    const dead = i >= fronds - Math.round(wild * 3);
-    const a = dead ? Math.PI * (0.25 + 0.5 * rng()) : -Math.PI * (0.08 + 0.84 * (i / Math.max(1, fronds - 1 - Math.round(wild * 3)))) + (rng() - 0.5) * 0.15;
+    const dead = i >= fronds - deadN;
+    // old fronds droop from the crown and hang down beside the trunk, like a skirt
+    const a = dead ? Math.PI * (0.25 + 0.5 * rng()) : -Math.PI * (0.08 + 0.84 * (i / Math.max(1, fronds - 1 - deadN))) + (rng() - 0.5) * 0.15;
     const ll = L * (0.75 + rng() * 0.35) * (dead ? 0.7 : 1);
-    const ex = x + Math.cos(a) * ll + sway * 30, ey = topY + Math.sin(a) * ll * (dead ? 1 : 0.55) + (dead ? 0 : ll * 0.35);
-    const mx = x + Math.cos(a) * ll * 0.5, my = topY + Math.sin(a) * ll * 0.5 - (dead ? 0 : ll * 0.1);
+    const side = Math.cos(a) >= 0 ? 1 : -1, hang = Math.min(ll * 0.9, th * 0.85 + ll * 0.15);
+    const ex = dead ? x + side * (tw * 0.6 + ll * 0.25 * (0.4 + Math.abs(Math.cos(a)))) : x + Math.cos(a) * ll + sway * 30;
+    const ey = dead ? topY + hang : topY + Math.sin(a) * ll * 0.55 + ll * 0.35;
+    const mx = dead ? x + side * (tw * 0.5 + ll * 0.35) : x + Math.cos(a) * ll * 0.5;
+    const my = dead ? topY + hang * 0.2 : topY + Math.sin(a) * ll * 0.5 - ll * 0.1;
     const col = shade(dead ? "#7d6a4a" : (i % 2 ? "#4f7f45" : "#5f9050"));
     cx.strokeStyle = col; cx.lineWidth = 1.6; cx.beginPath(); cx.moveTo(x, topY); cx.quadraticCurveTo(mx, my, ex, ey); cx.stroke();
     cx.lineWidth = 1;
